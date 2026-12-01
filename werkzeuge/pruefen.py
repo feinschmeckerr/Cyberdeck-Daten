@@ -12,6 +12,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+SPERRE_HOECHST = 2  # kanten_sperre.u1: Poller
 PFLICHT = ("suchindex.sqlite", "suchwoerter.sqlite", "merkmale.sqlite", "gebaeude.mbtiles", "strassennetz")
 FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4}
 
@@ -63,6 +64,10 @@ def strassennetz(ordner, fehler):
     if len(set(laengen.values())) > 1:
         fehler.append("strassennetz: Kantenspalten verschieden lang: "
                       + ", ".join(f"{k} {v}" for k, v in sorted(laengen.items())))
+    # kanten_sperre.u1 (seit 12/2026): 0 keine, 1 Schranke/Tor, 2 Poller – andere Werte kennt die App nicht
+    sperre = ordner / "kanten_sperre.u1"
+    if sperre.is_file() and sperre.stat().st_size and max(sperre.read_bytes()) > SPERRE_HOECHST:
+        fehler.append(f"strassennetz/kanten_sperre.u1: Werte über {SPERRE_HOECHST}")
 
 
 def pruefen(ordner):
