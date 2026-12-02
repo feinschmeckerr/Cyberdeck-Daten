@@ -4,7 +4,7 @@ alle
 # Zweig von Cyberdeck mit den Erzeugern
 zweig=ios
 # 01.12.: Straßennetz mit Schranken/Pollern (kanten_sperre.u1), Fahrradstraße und Anlieger (kanten_vorfahrt Bits 2/3);
-#         Erzeuger auf Zweig d-routenwahl, bis er in ios ist (sonst zweig=d-routenwahl für einen Probelauf)
+#         Erzeuger in ios (seit 02.12.); Lauf 02.12. nur Berlin+Brandenburg (Platz)
 # 26.11.: Lauf auf dem Mac statt GitHub Actions; Bahnhöfe (merkmale Fassung 2) und Gebäudeteile (gebaeude Fassung 4)
 # 14.11.: Volllauf mit Verwaltungsgrenzen je Land (grenzen.sqlite); Erzeuger auf ios-lage, bis er in ios ist
 # 04.11.: Fußnetz quert Wohnstraßen (kanten_fuss.u1); fester Kantenschlüssel (kanten_osm.u4), park_ride in den Merkmalen
