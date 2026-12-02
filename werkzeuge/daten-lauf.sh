@@ -196,7 +196,7 @@ EOF
 
 rohdaten() {  # rohdaten <land> <ziel.osm.pbf>
   local land=$1 ziel=$2
-  if holen "$GEOFABRIK/$land-latest.osm.pbf" "$ziel" && holen "$GEOFABRIK/$land-latest.osm.pbf.md5" "$ziel.md5" \
+  if holen "$GEOFABRIK/$land/$land-latest.osm.pbf" "$ziel" && holen "$GEOFABRIK/$land/$land-latest.osm.pbf.md5" "$ziel.md5" \
       && md5_pruefen "$ziel" "$ziel.md5"; then
     rm -f "$ziel.md5"
     return 0
@@ -247,7 +247,7 @@ land_bauen() {
   local karte_datei="$AUSGABE/quellen/$karte-shortbread-1.0.mbtiles"
   lauf mkdir -p "$AUSGABE/quellen"
   if [ ! -s "$karte_datei" ]; then
-    holen "$GEOFABRIK/$karte-shortbread-1.0.mbtiles" "$karte_datei" \
+    holen "$GEOFABRIK/$karte/$karte-shortbread-1.0.mbtiles" "$karte_datei" \
       || fehler "Shortbread-Grundkarte $karte nur bei der Geofabrik – ohne sie kein Suchindex"
   fi
   lauf ln -sf "$karte_datei" "$k/laender/$karte-shortbread-1.0.mbtiles"
@@ -386,7 +386,7 @@ sag "Länder: ${LAENDER:-keine}; Zusatz:$([ "$WELT" = 1 ] && echo " welt")$([ "$
 pruefen
 [ "${CYBERDECK_OHNE_TESTS:-0}" = 1 ] || tests
 if [ "$NUR_PRUEFEN" = 1 ]; then
-  for url in "$GEOFABRIK/berlin-latest.osm.pbf.md5" "$OSMFR"; do
+  for url in "$GEOFABRIK/berlin/berlin-latest.osm.pbf.md5" "$OSMFR"; do
     if curl -fsSI --max-time 20 "$url" > /dev/null; then sag "Netz: $url erreichbar"; else warnung "Netz: $url nicht erreichbar"; fi
   done
   if [ -d "$(dirname "$AUSGABE")" ]; then sag "Frei unter $(dirname "$AUSGABE"): $(frei_gb "$(dirname "$AUSGABE")") GB"; fi

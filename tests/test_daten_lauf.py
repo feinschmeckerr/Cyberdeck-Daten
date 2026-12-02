@@ -96,7 +96,10 @@ class DatenLauf(unittest.TestCase):
         # Quellen: erfundene OSM-Daten, Grundkarte (nur vorhanden), md5
         quelle = self.ordner / "quelle"
         quelle.mkdir()
-        pbf = quelle / "berlin-latest.osm.pbf"
+        # Ordner je Land wie bei der Geofabrik seit 12/2026
+        (quelle / "berlin").mkdir()
+        (quelle / "brandenburg").mkdir()
+        pbf = quelle / "berlin" / "berlin-latest.osm.pbf"
         with osmium.SimpleWriter(str(pbf)) as w:
             w.add_node(osmium.osm.mutable.Node(id=1, location=(10.0, 50.0), tags={"highway": "elevator", "level": "-1;0"}))
             w.add_node(osmium.osm.mutable.Node(id=2, location=(10.0, 50.001), tags={}))
@@ -105,8 +108,8 @@ class DatenLauf(unittest.TestCase):
             w.add_way(osmium.osm.mutable.Way(id=10, nodes=[1, 2], tags={"highway": "steps", "conveying": "forward",
                                                                        "level": "-1;0"}))
             w.add_way(osmium.osm.mutable.Way(id=3, nodes=[1, 2, 3, 1], tags={"building:part": "roof", "layer": "1"}))
-        (quelle / "berlin-latest.osm.pbf.md5").write_text(hashlib.md5(pbf.read_bytes()).hexdigest() + "  x\n")
-        (quelle / "brandenburg-shortbread-1.0.mbtiles").write_bytes(b"Grundkarte")
+        (quelle / "berlin" / "berlin-latest.osm.pbf.md5").write_text(hashlib.md5(pbf.read_bytes()).hexdigest() + "  x\n")
+        (quelle / "brandenburg" / "brandenburg-shortbread-1.0.mbtiles").write_bytes(b"Grundkarte")
         self.quelle = quelle
         # die Kachel für den Platzhalter-Erzeuger der Gebäude: Teil 14 (Weg 3, Bit 1)
         self.kachel = kachel([(14, [0, 0])], ["h"], [vi(5 << 3) + vi(4)]).hex()
