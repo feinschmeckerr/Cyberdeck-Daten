@@ -35,6 +35,15 @@ Git-Geschichte). Zwei Skripte:
   `pakete.json` und gibt erst nach Rückfrage frei (`--ja` ohne Rückfragen, `--trocken` zeigt nur, `--tag` setzt ein
   abgebrochenes Hochladen fort).
 
+- `werkzeuge/woche.sh` – der **wöchentliche Lauf** (W49/P22 der App, 07.12.2026: vom Mac, tagsüber, keine GitHub
+  Actions): Berlin und Brandenburg jede Woche, dazu reihum ein weiteres Land (`woche.txt`; der Platz reicht für
+  höchstens drei Länder je Lauf). Berlin wird zuerst gebaut und mit den Prüfstellen der App (gemeldete Stellen,
+  `skripte/pruefstellen.sh` im App-Repo, Liste nur lokal) nachgerechnet – war eine Stelle behoben und ist wieder falsch,
+  wird nichts veröffentlicht. Sonst `release.sh --ja`; die App holt das neue Release selbst. Läuft nur am Netzteil,
+  8–21 Uhr, ohne Prüflauf oder Upload der App und ohne Volllast. Von Hand: `werkzeuge/woche.sh --land berlin`.
+  Als LaunchAgent (stündlich geprüft, höchstens ein Lauf je Woche): `werkzeuge/woche-einrichten.sh`
+  (`--entfernen` nimmt ihn wieder heraus). Protokoll `~/Cyberdeck-Daten-Lauf/woche.log`, Stand `woche.json`.
+
 **Einmal einrichten** (Homebrew):
 
 ```bash

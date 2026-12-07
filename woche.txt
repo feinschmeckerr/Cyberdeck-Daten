@@ -1,0 +1,22 @@
+# Länder für werkzeuge/woche.sh (wöchentlicher Lauf vom Mac, W49/P22). Kennungen wie bei der Geofabrik, eine je Zeile.
+# Der Mac hat wenig Platz frei: höchstens drei Länder je Lauf (daten-lauf.sh braucht dafür etwa 3 GB, ab vier 25 GB).
+# jede Woche
+berlin
+brandenburg
+# reihum
+hamburg
+schleswig-holstein
+mecklenburg-vorpommern
+sachsen
+sachsen-anhalt
+thueringen
+niedersachsen
+bremen
+hessen
+nordrhein-westfalen
+rheinland-pfalz
+saarland
+baden-wuerttemberg
+bayern
+# reihum je Woche
+1
