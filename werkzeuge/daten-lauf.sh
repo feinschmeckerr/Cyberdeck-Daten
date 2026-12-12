@@ -6,7 +6,7 @@
 # Hochladen macht erst werkzeuge/release.sh (mit Rückfrage).
 #
 #   werkzeuge/daten-lauf.sh [--land berlin|alle|keine|<land,land>] [--app <pfad>] [--zweig <zweig>] [--ausgabe <ordner>]
-#                           [--welt] [--fahrplan] [--lod2] [--behalten] [--nur-pruefen] [--trocken]
+#                           [--welt] [--fahrplan] [--lod2] [--strassenraum] [--behalten] [--nur-pruefen] [--trocken]
 #
 #   --land        Länder (Kennungen wie bei der Geofabrik, mit Komma), „alle“ oder „keine“ (nur Zusatzpakete);
 #                 ohne Angabe die erste Zeile von auftrag.txt
@@ -17,6 +17,9 @@
 #   --welt        zusätzlich die Weltkarte (welt, weltosm; braucht Node ≥ 22)
 #   --fahrplan    zusätzlich den Fahrplan VBB (oepnv)
 #   --lod2        zusätzlich die 3D-Dächer Berlin und Brandenburg (lod2-berlin, lod2-brandenburg; dauert Stunden)
+#   --strassenraum  zusätzlich je Land strassenraum.mbtiles (Zebrastreifen, Ampel-Querungen, Verkehrsinseln; W90 Stufe B,
+#                 werkzeuge/strassenraum.py, wenige Sekunden, ~2 MB für Berlin). Standard aus, bis die Nutzerin freigibt;
+#                 auch mit CYBERDECK_STRASSENRAUM=1. Ältere Apps übergehen die Datei.
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
 #   --nur-pruefen nur Voraussetzungen, App-Repo, Netz und Tests prüfen – nichts laden, nichts bauen
 #   --trocken     nur zeigen, was laufen würde
@@ -42,7 +45,7 @@ VG250=${CYBERDECK_VG250:-https://daten.gdz.bkg.bund.de/produkte/vg/vg250_ebenen_
 PY=${PYTHON:-python3}
 
 LAND_WAHL=""; APP=${CYBERDECK_APP:-}; ZWEIG=""; AUSGABE=${CYBERDECK_AUSGABE:-$HOME/Cyberdeck-Daten-Lauf}
-WELT=0; FAHRPLAN=0; LOD2=0; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
+WELT=0; FAHRPLAN=0; LOD2=0; STRASSENRAUM=${CYBERDECK_STRASSENRAUM:-0}; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
 
 hilfe() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
@@ -54,6 +57,7 @@ while [ $# -gt 0 ]; do
     --welt) WELT=1 ;;
     --fahrplan) FAHRPLAN=1 ;;
     --lod2) LOD2=1 ;;
+    --strassenraum) STRASSENRAUM=1 ;;
     --behalten) BEHALTEN=1 ;;
     --nur-pruefen) NUR_PRUEFEN=1 ;;
     --trocken) TROCKEN=1 ;;
@@ -275,6 +279,10 @@ land_bauen() {
     lauf cp kartendaten/gebaeude.mbtiles "$arbeit/vorher/" || exit 1
     schritt "Gebäudeteile genauer (gebaeudeteile.py)" "$PY" "$WERKZEUGE/gebaeudeteile.py" kartendaten/gebaeude.mbtiles \
       "kartendaten/osm/$land-latest.osm.pbf"
+    if [ "$STRASSENRAUM" = 1 ]; then
+      schritt "Straßenraum (strassenraum.py)" "$PY" "$WERKZEUGE/strassenraum.py" "kartendaten/osm/$land-latest.osm.pbf" \
+        kartendaten/strassenraum.mbtiles
+    fi
     for e in geschosse eingaenge objekt; do
       if hat_erzeuger "$e-erzeugen.py"; then
         schritt "Objektakte: $e" "$PY" "tools/erzeugen/$e-erzeugen.py"
@@ -290,7 +298,7 @@ land_bauen() {
     [ "$TROCKEN" = 1 ] || [ -e "$k/$teil" ] || fehler "$land: $teil fehlt"
     lauf mv "$k/$teil" "$arbeit/ergebnis/"
   done
-  for teil in grenzen.sqlite geschosse.sqlite eingaenge.sqlite objekt.sqlite; do
+  for teil in grenzen.sqlite geschosse.sqlite eingaenge.sqlite objekt.sqlite strassenraum.mbtiles; do
     if [ "$TROCKEN" = 1 ] || [ -f "$k/$teil" ]; then lauf mv "$k/$teil" "$arbeit/ergebnis/"; fi
   done
   lauf "$PY" "$WERKZEUGE/pruefen.py" "$arbeit/ergebnis" || fehler "$land: Prüfung der Dateien"

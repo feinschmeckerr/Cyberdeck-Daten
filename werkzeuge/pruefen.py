@@ -1,6 +1,6 @@
 """Prüft die fertigen Dateien eines Landes vor dem Packen (daten-lauf.sh): jede SQLite/MBTiles-Datei lesbar und heil
 (PRAGMA quick_check), nicht leer, die Fassungen wie erwartet (merkmale 2 mit Bahnhof-Angaben, gebaeude 4 mit
-Gebäudeteilen), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
+Gebäudeteilen, strassenraum 1 mit Übergängen), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
 
     python3 werkzeuge/pruefen.py <ordner mit den Ergebnissen eines Landes>
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 SPERRE_HOECHST = 2  # kanten_sperre.u1: Poller
 PFLICHT = ("suchindex.sqlite", "suchwoerter.sqlite", "merkmale.sqlite", "gebaeude.mbtiles", "strassennetz")
-FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4}
+FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 1}
 
 
 def fassung(db):
@@ -42,6 +42,16 @@ def datenbank(pfad, fehler, hinweise):
             hinweise.append(f"{pfad.name}: Fassung {fassung(db)} statt {soll}")
         if pfad.name == "gebaeude.mbtiles" and not db.execute("SELECT 1 FROM tiles LIMIT 1").fetchone():
             fehler.append("gebaeude.mbtiles: keine Kacheln")
+        if pfad.name == "strassenraum.mbtiles":
+            if not db.execute("SELECT 1 FROM tiles LIMIT 1").fetchone():
+                fehler.append("strassenraum.mbtiles: keine Kacheln")
+            try:
+                ebenen = {e["id"] for e in json.loads(db.execute("SELECT value FROM metadata WHERE name = 'json'")
+                                                      .fetchone()[0])["vector_layers"]}
+            except (TypeError, ValueError, KeyError):
+                ebenen = set()
+            if not {"uebergaenge", "inseln"} <= ebenen:
+                fehler.append(f"strassenraum.mbtiles: Ebenen {sorted(ebenen)} statt uebergaenge, inseln")
         if pfad.name == "merkmale.sqlite" and not db.execute("SELECT 1 FROM merkmale LIMIT 1").fetchone():
             fehler.append("merkmale.sqlite: keine Merkmale")
         db.close()

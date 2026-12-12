@@ -19,6 +19,7 @@ stehen in `laender` mit `art`, `fuer`, `optional` und `lizenz`; sie werden nur a
    "geschosse": {"name": "Geschosse (OSM)"},
    "eingaenge": {"name": "Eingänge", "fassung": 2, "inhalt": "zusätzlich ebene, strasse, hausnummer, plz, ort, einheit, breite_m, hoehe_m"},
    "objekt":    {"name": "Objektakte", "fassung": 1, "inhalt": "Einspeisung, Feuermelder, …"},
+   "strassenraum": {"name": "Straßenraum", "fassung": 1, "inhalt": "Übergänge (Zebra, Ampel) und Verkehrsinseln, Zoom 16–17", "nur": ["berlin"]},
    "lod2":      {"name": "3D-Dächer (LoD2)", "fassung": 2, "inhalt": "Höfe richtig zerlegt", "optional": true, "nur": ["berlin", "brandenburg"]},
    "suchindex": {...}, "suchwoerter": {...}, "strassennetz": {...}, "grenzen": {...},
    "oepnv": {...}, "welt": {...}, "welt-osm": {...}
@@ -72,6 +73,20 @@ und größte Etage aus `level` des Teils; ganze Zahlen als uint bzw. – negativ
 Feature-ID bleiben gleich; ältere Apps übergehen die neuen Felder. metadata `teile_mit_bp`, `teile_mit_ebene`,
 `teile_mit_layer` (Teile in den Kacheln), `teile` (Kurzbeschreibung), `json` nennt die neuen Felder. Das Werkzeug hebt
 nur Fassung 3 auf 4 (eine ältere Datei bekommt die Felder, behält aber ihre Fassung).
+
+### strassenraum.mbtiles (Fassung 1; metadata `fassung`=1, W90 Stufe B)
+Optionale Datei im Länderpaket (`werkzeuge/strassenraum.py`, in `daten-lauf.sh` hinter `--strassenraum`, Standard aus), neben
+`gebaeude.mbtiles`: wie diese in `kartendaten/details/<land>/`, vom Kern unter `/strassenraum/{z}/{x}/{y}.pbf` (Zoom 16 und 17,
+TMS wie die anderen mbtiles, ohne `scheme`; MapLibre dehnt die 17er Kachel bis Zoom 22). Älteren Apps genügt das
+Manifest: sie laden die Datei mit (rund 1–2 MB je Land) und übergehen sie, sie lesen nur bekannte Dateinamen.
+Ebene `uebergaenge` (Linien quer über die Fahrbahn): `kind` = `zebra` (crossing:markings zebra/ladder oder crossing=zebra),
+`ampel` (crossing=traffic_signals) oder `markiert` (sonstige Markierung); unmarkierte Übergänge fehlen. `syn`=1: aus einem
+Punkt (highway=crossing auf einer Autostraße ohne Übergangsweg) errechnet – senkrecht zur Fahrbahn, so lang wie `width=`
+bzw. die Klassenbreite der Straße im Stil (Autobahn/Hauptstraße 10 m, Sekundär 8,5, Neben 7,5, Wohn 6, Zufahrt 3,5);
+ohne `syn`: der Weg footway=crossing wie in OSM. Ebene `inseln` (Flächen, Außenring im Uhrzeigersinn): `kind` = `insel`
+(area:highway=traffic_island, traffic_calming=island, geschlossene Wege bis 5 000 m²). Nicht enthalten: Haltelinien,
+Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken. metadata: `uebergaenge`, `zebra`, `ampel`,
+`markiert`, `errechnet`, `inseln`, `kacheln`, `z_*` (Zähler des Laufs), `json` (vector_layers).
 
 ### merkmale.sqlite (Fassung 2; info `fassung`=2 – vorher ohne)
 Wie bisher (Tabelle `merkmale` mit `typ`, `name`, `breite`, `laenge`, `osm_typ`, `osm_id`, Zellen, `tags` als JSON,
