@@ -1,20 +1,22 @@
 """Straßenraum für die Karte (W90 Stufe B): Übergänge (Zebrastreifen, Ampel-Querungen, markierte Übergänge) und
 Verkehrsinseln als Vektorkacheln aus den OSM-Rohdaten eines Landes – Datei `strassenraum.mbtiles` im Länderpaket
-(neben gebaeude.mbtiles). Die App zeichnet daraus ab Zoom 17 weiße Zebrastreifen quer über die Fahrbahn, schlichte
-Linien an Ampeln und helle Inseln.
+(neben gebaeude.mbtiles). Die App zeichnet daraus ab Zoom 17 weiße Zebrastreifen quer über die Fahrbahn, Furten
+an Ampeln und helle Inseln, mit --markierungen dazu Fahrbahn, Leit- und Haltelinien und Pfeile, mit --kurven runde Kurven.
 
-    python3 werkzeuge/strassenraum.py <rohdaten.osm.pbf> <strassenraum.mbtiles>
+    python3 werkzeuge/strassenraum.py [--markierungen] [--kurven] <rohdaten.osm.pbf> <strassenraum.mbtiles>
 
-Ebenen (Zoom 16 und 17, MapLibre zeichnet darüber (bis 19) mit der Zoom-17-Kachel weiter):
-  uebergaenge  Linien quer über die Fahrbahn
+Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
+  uebergaenge  Linien quer über die Fahrbahn, von Bord zu Bord – je gequerter Fahrbahn ein Stück, nichts auf Gehweg,
+               Mittelinsel und Gleisen (15.12.2026: vorher der ganze Weg footway=crossing von Gehweg zu Gehweg)
       kind  „zebra“ (crossing:markings=zebra/ladder oder crossing=zebra), „ampel“ (crossing=traffic_signals),
             „markiert“ (sonstige Markierung: marked, dashes, lines, surface …); unmarkierte Übergänge fehlen
-      syn   1, wenn die Linie aus einem Punkt (highway=crossing auf der Fahrbahn) errechnet ist: quer zur Fahrbahn,
-            so lang wie die Fahrbahn nach Straßenklasse oder width= breit. Ohne syn: der Weg footway=crossing wie
-            in OSM gezeichnet.
+      syn   1, wenn die Linie aus einem Punkt (highway=crossing auf der Fahrbahn) errechnet ist: rechtwinklig zur
+            Fahrbahn. Ohne syn: aus einem Weg footway=crossing – rechtwinklig, wenn er höchstens 25° davon abweicht,
+            sonst in seiner Richtung (schiefe Kreuzung). Länge immer die Breite des Fahrbahnbands (band_m).
   inseln       Flächen area:highway=traffic_island und traffic_calming=island (geschlossene Wege, bis 5 000 m²);
       kind  „insel“
-Weggelassen mit Grund: Haltelinien (in Berlin nur 86), Gleise (die Grundkarte hat Tram und Bahn schon vollständig),
+  markierungen, strassen   Stufe C, siehe unten (--markierungen, --kurven)
+Weggelassen mit Grund: Gleise in den Übergängen (die Grundkarte hat Tram und Bahn schon vollständig),
 Multipolygon-Relationen (rund 6 % der Inseln), Übergänge in Tunneln und auf Brücken.
 
 metadata: fassung 1, kennung, json (vector_layers), Zähler. Quelle: OpenStreetMap (ODbL). Nur pyosmium (osmium ≥ 4), keine
@@ -129,91 +131,258 @@ def flaeche_qm(ring):
 
 # ---------- Lesen ----------
 
-def lesen(pfad):
-    """OSM → (linien, flaechen, zaehler). linien: [(kind, syn, [(lon, lat), …])], flaechen: [[(lon, lat), …]]."""
+_WEG_SCHLUESSEL = ("highway", "lanes", "lanes:forward", "lanes:backward", "oneway", "junction", "turn:lanes",
+                   "turn:lanes:forward", "turn:lanes:backward", "cycleway", "cycleway:left", "cycleway:right",
+                   "cycleway:both", "width", "tunnel", "bridge", "covered", "area", "footway", "crossing",
+                   "crossing:markings", "crossing:signals")
+_KNOTEN_SCHLUESSEL = ("highway", "crossing", "crossing:markings", "crossing:signals", "traffic_signals:direction",
+                      "direction")
+
+
+def sammeln(pfad):
+    """Ein Durchgang durch die OSM-Rohdaten → alles, was Übergänge und Markierungen brauchen (ohne Geometrie-Regeln):
+    knoten     {id: (lon, lat, tags)} der Punkte highway=crossing / traffic_signals / stop
+    strassen   [(tags, [id …], [(lon, lat) …])] der Autostraßen ohne Zufahrten
+    zufahrten  dasselbe für highway=service, nur wenn ein Übergangspunkt darauf liegt
+    querungen  dasselbe für Wege footway=crossing
+    inseln     [[(lon, lat) …]] Ringe
+    Wege stehen in der Datei nach den Punkten, darum reicht ein Durchgang."""
     import osmium
 
-    knoten = {}        # id → (lon, lat, art) der Übergangspunkte
-    weg_knoten = set() # Knoten, die auf einem Übergangsweg liegen (dort braucht es keine errechnete Linie)
-    strassen = {}      # Knoten-id → [(klasse-breite, vorher, jetzt, nachher)] der Autostraßen, die ihn tragen
-    linien, flaechen = [], []
-    z = {"knoten": 0, "wege": 0, "errechnet": 0, "inseln": 0, "inseln_zu_gross": 0, "ohne_art": 0}
+    roh = {"knoten": {}, "strassen": [], "zufahrten": [], "querungen": [], "inseln": [], "inseln_zu_gross": 0}
+    knoten = roh["knoten"]
+
+    def auswahl(tags, schluessel):
+        aus = {}
+        for k in schluessel:
+            v = tags.get(k)
+            if v is not None:
+                aus[k] = v
+        return aus
 
     class Leser(osmium.SimpleHandler):
         def node(self, n):
-            if n.tags.get("highway") == "crossing" and n.location.valid():
-                a = art(n.tags)
-                if a:
-                    knoten[n.id] = (n.location.lon, n.location.lat, a)
-                    z["knoten"] += 1
+            if n.tags.get("highway") in ("crossing", "traffic_signals", "stop") and n.location.valid():
+                knoten[n.id] = (n.location.lon, n.location.lat, auswahl(n.tags, _KNOTEN_SCHLUESSEL))
 
         def way(self, w):
             t = w.tags
-            if t.get("footway") == "crossing" or (t.get("highway") == "footway" and t.get("footway") == "crossing"):
+            hw = t.get("highway")
+            if t.get("footway") == "crossing":
                 if unterirdisch(t):
                     return
-                punkte = [(p.lon, p.lat) for p in w.nodes if p.location.valid()]
-                if len(punkte) < 2:
-                    return
-                kennungen = [p.ref for p in w.nodes]
-                a = art(t)
-                for k in kennungen:
-                    if k in knoten:
-                        a = staerker(a, knoten[k][2])
-                weg_knoten.update(kennungen)
-                if a:
-                    linien.append((a, 0, punkte))
-                    z["wege"] += 1
-                else:
-                    z["ohne_art"] += 1
+                lage = [(p.ref, (p.lon, p.lat)) for p in w.nodes if p.location.valid()]
+                if len(lage) >= 2:
+                    roh["querungen"].append((auswahl(t, _WEG_SCHLUESSEL), [r for r, _ in lage], [o for _, o in lage]))
                 return
             if t.get("area:highway") == "traffic_island" or t.get("traffic_calming") == "island":
                 if w.is_closed() and len(w.nodes) >= 4:
                     ring = [(p.lon, p.lat) for p in w.nodes if p.location.valid()][:-1]
                     if len(ring) >= 3:
                         if flaeche_qm(ring) <= INSEL_MAX_QM:
-                            flaechen.append(ring)
-                            z["inseln"] += 1
+                            roh["inseln"].append(ring)
                         else:
-                            z["inseln_zu_gross"] += 1
+                            roh["inseln_zu_gross"] += 1
                 return
-            if t.get("highway") in KLASSE_M and not unterirdisch(t) and knoten:
-                breite = breite_m(t)
-                lage = [(p.ref, (p.lon, p.lat) if p.location.valid() else None) for p in w.nodes]
-                for i, (ref, ort) in enumerate(lage):
-                    if ref in knoten and ort is not None:
-                        vor = lage[i - 1][1] if i > 0 else None
-                        nach = lage[i + 1][1] if i + 1 < len(lage) else None
-                        strassen.setdefault(ref, []).append((breite, vor, ort, nach))
+            if hw in KLASSE_M:
+                if hw == "service" and not any(p.ref in knoten for p in w.nodes):
+                    return
+                lage = [(p.ref, (p.lon, p.lat)) for p in w.nodes if p.location.valid()]
+                if len(lage) >= 2:
+                    roh["zufahrten" if hw == "service" else "strassen"].append(
+                        (auswahl(t, _WEG_SCHLUESSEL), [r for r, _ in lage], [o for _, o in lage]))
 
     Leser().apply_file(str(pfad), locations=True, filters=[osmium.filter.KeyFilter(
         "highway", "footway", "area:highway", "traffic_calming")])
+    return roh
 
-    # Punkte ohne Übergangsweg, die auf genau einer Autostraße liegen: Linie quer zur Fahrbahn
-    for kennung, (lon, lat, a) in knoten.items():
-        if kennung in weg_knoten or len(strassen.get(kennung, ())) != 1:
-            continue
-        breite, vor, ort, nach = strassen[kennung][0]
+
+def band_m(tags):
+    """Breite des Fahrbahnbands, wie es die Karte zeichnet: Fahrstreifen × 3,25 m, mindestens die Klassenbreite; None =
+    keine Autostraße. Übergänge und Haltelinien richten sich danach – sie enden am Rand des gezeichneten Bands."""
+    klasse = KLASSE_M.get(tags.get("highway"))
+    if klasse is None:
+        return None
+    sp = spuren(tags)
+    return max(klasse, sum(sp) * SPUR_M) if sp else klasse
+
+
+# Übergänge enden am Fahrbahnrand (Nutzerin 14.12.2026: „stehen über die Straße hinaus oder sind schräg“). Ein Weg
+# footway=crossing läuft in OSM von Gehweg zu Gehweg, oft über Mittelinseln und Gleise hinweg – gezeichnet wird je
+# gequerter Fahrbahn ein eigenes Stück von Bord zu Bord. Weicht der Weg höchstens QUER_GRAD vom rechten Winkel ab, liegt
+# das Stück rechtwinklig zur Fahrbahn (Zeichenungenauigkeit); bei schiefen Kreuzungen bleibt die Richtung des Wegs.
+QUER_GRAD = 25.0
+SCHIEF_GRAD = 60.0          # schiefer als das: kein Übergang (der Weg läuft fast längs der Fahrbahn)
+
+
+def _einheit(a, b, my, mx):
+    dx, dy = (b[0] - a[0]) * mx, (b[1] - a[1]) * my
+    n = math.hypot(dx, dy)
+    return (dx / n, dy / n) if n > 0.01 else None
+
+
+def fahrbahn_an(eintraege):
+    """Achse (Einheitsvektor, Meter) und Bandbreite der Fahrbahn an einem Punkt aus den Wegen, die ihn tragen:
+    eintraege [(breite, vorher, ort, nachher)]. Ein durchlaufender Weg oder zwei Wege, die dort aneinanderstoßen und
+    geradeaus weiterlaufen; an Einmündungen und Kreuzungen None."""
+    if len(eintraege) == 1:
+        breite, vor, ort, nach = eintraege[0]
         r = richtung(vor, ort, nach)
         if r is None:
+            return None
+        n = math.hypot(*r)
+        return (r[0] / n, r[1] / n), breite
+    if len(eintraege) == 2 and all((e[1] is None) != (e[3] is None) for e in eintraege):
+        ort = eintraege[0][2]
+        my, mx = meter_je_grad(ort[1])
+        weg = [_einheit(ort, e[1] if e[1] is not None else e[3], my, mx) for e in eintraege]
+        if None in weg:
+            return None
+        if weg[0][0] * weg[1][0] + weg[0][1] * weg[1][1] > -0.77:      # Knick über 40°: keine durchgehende Fahrbahn
+            return None
+        ax, ay = weg[1][0] - weg[0][0], weg[1][1] - weg[0][1]
+        n = math.hypot(ax, ay)
+        return (ax / n, ay / n), (eintraege[0][0] + eintraege[1][0]) / 2
+    return None
+
+
+def querung_linie(ort, achse, breite, lauf):
+    """Übergang über eine Fahrbahn: (Linie [(lon, lat), (lon, lat)], Richtung, schief) oder None. achse: Einheitsvektor
+    der Fahrbahn, breite: Bandbreite (m), lauf: Einheitsvektor des Übergangswegs oder None (dann rechtwinklig)."""
+    nx, ny = -achse[1], achse[0]
+    if lauf is None:
+        return quer_linie(ort[0], ort[1], achse, breite), (nx, ny), False
+    cos = lauf[0] * nx + lauf[1] * ny
+    if cos < 0:
+        lauf, cos = (-lauf[0], -lauf[1]), -cos
+    if cos >= math.cos(math.radians(QUER_GRAD)):
+        return quer_linie(ort[0], ort[1], achse, breite), (nx, ny), False
+    if cos < math.cos(math.radians(SCHIEF_GRAD)):
+        return None
+    my, mx = meter_je_grad(ort[1])
+    halb = breite / 2 / cos
+    dx, dy = lauf[0] * halb / mx, lauf[1] * halb / my
+    return [(ort[0] - dx, ort[1] - dy), (ort[0] + dx, ort[1] + dy)], lauf, True
+
+
+def uebergaenge_bauen(roh):
+    """→ (linien, flaechen, zaehler, furten). linien: [(kind, syn, [(lon, lat), …])]; furten: {Knoten: (kind, Richtung,
+    schief)} der gezeichneten Übergänge – danach richten sich die Haltelinien."""
+    knoten = roh["knoten"]
+    z = {"knoten": 0, "wege": 0, "errechnet": 0, "inseln": len(roh["inseln"]), "inseln_zu_gross": roh["inseln_zu_gross"],
+         "ohne_art": 0, "ohne_fahrbahn": 0, "zu_schief": 0, "doppelt": 0}
+    punkt_art = {}
+    for k, (_lon, _lat, t) in knoten.items():
+        if t.get("highway") == "crossing":
+            a = art(t)
+            if a:
+                punkt_art[k] = a
+                z["knoten"] += 1
+    wichtig = set(punkt_art)
+    for _t, refs, _p in roh["querungen"]:
+        wichtig.update(refs)
+    trage = {}         # Knoten → [(breite, vorher, ort, nachher)] der Fahrbahnen, die ihn tragen
+    for t, refs, punkte in roh["strassen"] + roh["zufahrten"]:
+        if unterirdisch(t) or t.get("area") == "yes":
             continue
-        linien.append((a, 1, quer_linie(ort[0], ort[1], r, breite)))
+        breite = band_m(t)
+        for i, ref in enumerate(refs):
+            if ref in wichtig:
+                trage.setdefault(ref, []).append((breite, punkte[i - 1] if i > 0 else None, punkte[i],
+                                                  punkte[i + 1] if i + 1 < len(punkte) else None))
+    # Wege: je gequerter Fahrbahn ein Stück; die Art kommt vom Weg oder von seinen Punkten
+    weg_knoten, stelle = set(), {}      # stelle: Knoten → [Art, [Nachbarpunkte auf Übergangswegen]]
+    for t, refs, punkte in roh["querungen"]:
+        a = art(t)
+        for k in refs:
+            if k in punkt_art:
+                a = staerker(a, punkt_art[k])
+        weg_knoten.update(refs)
+        if not a:
+            z["ohne_art"] += 1
+            continue
+        z["wege"] += 1
+        getroffen = False
+        for i, k in enumerate(refs):
+            if k not in trage:
+                continue
+            getroffen = True
+            e = stelle.setdefault(k, [a, []])
+            e[0] = staerker(e[0], a)
+            e[1] += [p for p in (punkte[i - 1] if i > 0 else None, punkte[i + 1] if i + 1 < len(punkte) else None)
+                     if p is not None]
+        if not getroffen:
+            z["ohne_fahrbahn"] += 1
+    linien, furten = [], {}
+    for k, (a, nachbarn) in stelle.items():
+        fb = fahrbahn_an(trage[k])
+        if fb is None:
+            z["ohne_fahrbahn"] += 1
+            continue
+        ort = trage[k][0][2]
+        my, mx = meter_je_grad(ort[1])
+        lauf = _einheit(nachbarn[0], nachbarn[1], my, mx) if len(nachbarn) >= 2 else _einheit(ort, nachbarn[0], my, mx)
+        q = querung_linie(ort, fb[0], fb[1], lauf)
+        if q is None:
+            z["zu_schief"] += 1
+            continue
+        linien.append((a, 0, q[0]))
+        furten[k] = (a, q[1], q[2])
+    # Punkte ohne Übergangsweg auf einer durchgehenden Fahrbahn: Linie quer zur Fahrbahn – außer dicht neben einem
+    # Übergang aus einem Weg (Radfurt neben der Fußgängerfurt: die rechtwinklige Linie kreuzte sonst die schiefe Furt)
+    belegt = {}
+    for k in furten:
+        ort = trage[k][0][2]
+        my, mx = meter_je_grad(ort[1])
+        belegt.setdefault((int(ort[0] * mx // 20), int(ort[1] * my // 20)), []).append(ort)
+    for k, a in punkt_art.items():
+        if k in weg_knoten or k not in trage:
+            continue
+        fb = fahrbahn_an(trage[k])
+        if fb is None:
+            continue
+        ort = trage[k][0][2]
+        my, mx = meter_je_grad(ort[1])
+        cx, cy = int(ort[0] * mx // 20), int(ort[1] * my // 20)
+        if any(math.hypot((o[0] - ort[0]) * mx, (o[1] - ort[1]) * my) < 8.0
+               for i in (-1, 0, 1) for j in (-1, 0, 1) for o in belegt.get((cx + i, cy + j), ())):
+            z["doppelt"] += 1
+            continue
+        q = querung_linie(ort, fb[0], fb[1], None)
+        linien.append((a, 1, q[0]))
+        furten[k] = (a, q[1], False)
         z["errechnet"] += 1
+    return linien, list(roh["inseln"]), z, furten
+
+
+def lesen(pfad, roh=None):
+    """OSM → (linien, flaechen, zaehler). linien: [(kind, syn, [(lon, lat), …])], flaechen: [[(lon, lat), …]]."""
+    linien, flaechen, z, _furten = uebergaenge_bauen(roh if roh is not None else sammeln(pfad))
     return linien, flaechen, z
 
 
-# ---------- Stufe C: Fahrbahnmarkierungen (Entwurf 14.12.2026) ----------
+# ---------- Stufe C: Fahrbahnmarkierungen ----------
 # Aus den Spurangaben der Straßen (lanes, lanes:forward/backward, turn:lanes, cycleway=lane) und den Ampeln:
 #   fahrbahn   die Fahrbahn in echter Breite (Fahrstreifen × 3,25 m, mindestens die Klassenbreite des Stils), Feld „b“ (m)
+#   platz      Flächen: runde Kreuzungsfläche und der Auslauf, wo die Fahrbahn breiter oder schmaler wird
 #   leit       Leitlinie zwischen Fahrstreifen derselben Richtung (gestrichelt)
 #   mitte      Linie zwischen den Richtungen (gestrichelt; ab 4 Fahrstreifen durchgezogen: „mitte-voll“)
 #   rad        Radfahrstreifen am Rand (durchgezogen)
 #   halt       Haltelinie vor einer Ampel-Querung bzw. an einer Ampel mit Richtung
-#   pfeil      Richtungspfeile aus turn:lanes vor dem Ende des Wegs (als Linien gezeichnet, keine Symbole nötig)
-# Linien enden vor Kreuzungen (Knoten, an denen sich zwei Autostraßen treffen), wie bei Apple.
+#   pfeil      Richtungspfeile aus turn:lanes vor der Haltelinie (als Linien gezeichnet, keine Symbole nötig)
+# Maßstab ist die Wirklichkeit (Abgleich mit Verkehrszeichenplänen, 15.12.2026): Die Haltelinie liegt rechtwinklig zur
+# Fahrstreifenachse, nur über die Fahrstreifen der eigenen Richtung und vor der Fußgängerfurt; Leit- und Mittellinien
+# enden an der Haltelinie und laufen nicht über Furten, Zebrastreifen und Kreuzungsflächen; Pfeile stehen vor der
+# Haltelinie; wo sich zwei Fahrbahnen überdecken (Gabelung, Einmündung), gibt es keine Linien.
 SPUR_M = 3.25
 MARKIERT = {"primary", "secondary", "tertiary", "trunk", "motorway", "primary_link", "secondary_link", "tertiary_link",
             "trunk_link", "motorway_link"}
+HALT_VOR_M = 3.5            # Mitte der Haltelinie vor der Mitte der Furt: halbe Furt 2 m, Abstand ≥ 1 m, halbe Linie
+ZEBRA_FREI_M = 2.5          # so weit vor und hinter der Mitte eines Zebrastreifens keine Längslinien
+NAH_M = 30.0                # Furt und Kreuzung, die höchstens so weit auseinander liegen, gehören zusammen
+PFEIL_VOR_M = 6.0           # Pfeilspitze vor der Haltelinie
+STRICH_M = 9.0              # Leitlinie innerorts: 3 m Strich, 6 m Lücke
+STUECK_MAX_M = 33 * STRICH_M  # längere Linien werden geteilt (Kachelkoordinaten laufen sonst über, 15.12.2026)
 
 
 def _zahl(wert, lo=1, hi=8):
@@ -333,6 +502,33 @@ def punkt_bei(xy, s, wo):
     return None
 
 
+def zufahrt_achse(xy, s, wo, vorwaerts, lang=6.0):
+    """(Punkt, Fahrtrichtung) an der Stelle wo für den Verkehr, der dort ankommt: die Richtung ist die Sehne über die
+    letzten `lang` Meter der Zufahrt – nicht das kurze Wegstück an der Stelle, das an Furten und Knicken oft schräg zur
+    Fahrstreifenachse liegt (Haltelinien standen sonst schief). Liegt wo bis 8 m vor dem Anfang oder hinter dem Ende des
+    Wegs (der Weg ist an der Furt geteilt), wird gerade verlängert."""
+    ende = s[-1]
+    if wo < -8.0 or wo > ende + 8.0 or ende < 1.0:
+        return None
+    vz = 1.0 if vorwaerts else -1.0
+    innen = min(max(wo, 0.0), ende)
+    hinten = min(max(innen - vz * lang, 0.0), ende)
+    if abs(hinten - innen) >= 1.0:
+        a, b = punkt_bei(xy, s, hinten), punkt_bei(xy, s, innen)
+    else:                                            # am Wegrand: die Sehne nach vorn nehmen
+        a, b = punkt_bei(xy, s, innen), punkt_bei(xy, s, min(max(innen + vz * lang, 0.0), ende))
+    ort = punkt_bei(xy, s, innen)
+    if a is None or b is None or ort is None:
+        return None
+    ux, uy = b[0][0] - a[0][0], b[0][1] - a[0][1]
+    n = math.hypot(ux, uy)
+    if n < 0.5:
+        return None
+    ux, uy = ux / n, uy / n
+    ueber = (wo - innen) * vz                        # in Fahrtrichtung über das Wegende hinaus (oder davor)
+    return (ort[0][0] + ux * ueber, ort[0][1] + uy * ueber), (ux, uy)
+
+
 def pfeil(spitze, u, art):
     """Richtungspfeil als Linien (lokale Meter); Spitze bei `spitze`, Laufrichtung u. art: left, through, right, …"""
     ux, uy = u
@@ -361,258 +557,547 @@ def pfeil(spitze, u, art):
         rx, ry = ux * (1.2 if schraeg else 0.5) + lx * seite * q, uy * (1.2 if schraeg else 0.5) + ly * seite * q
         n = math.hypot(rx, ry)
         rx, ry = rx / n, ry / n
-        tip = (a[0] + rx * 1.9, a[1] + ry * 1.9)
+        # der Abbiegeast bleibt im 3,25 m breiten Fahrstreifen (mit 1,9 m ragte er 0,2 m über die Linie)
+        lang = 1.9 if schraeg else 1.45
+        tip = (a[0] + rx * lang, a[1] + ry * lang)
         linien.append([a, tip])
         linien += kopf(tip, rx, ry)
     return linien
 
 
-def markierungen_lesen(pfad, geteilt=None):
-    """OSM → [(kind, [(lon, lat), …], extra)] der Stufe C (zwei Durchgänge: Kreuzungsknoten, dann Markierungen)."""
-    import osmium
+def frei_stuecke(ende, sperren):
+    """[0, ende] ohne die gesperrten Abschnitte → [(von, bis)]."""
+    frei, alt = [], 0.0
+    for a, b in sorted(sperren):
+        if a > alt:
+            frei.append((alt, min(a, ende)))
+        alt = max(alt, b)
+        if alt >= ende:
+            break
+    if alt < ende:
+        frei.append((alt, ende))
+    return [(a, b) for a, b in frei if b - a >= 0.5]
 
-    autostrassen = set(KLASSE_M) | {"living_street"}
-    nutzung, breit, breit_klasse, enden, grad = {}, {}, {}, {}, {}
 
-    class Zaehler(osmium.SimpleHandler):
-        def way(self, w):
-            hw = w.tags.get("highway")
-            if hw in autostrassen:
-                sp = spuren(w.tags)
-                b = max(KLASSE_M.get(hw, 5.0), sum(sp) * SPUR_M if sp else 0.0)
-                for k in {n.ref for n in w.nodes}:
-                    nutzung[k] = nutzung.get(k, 0) + 1
-                    if b > breit.get(k, 0.0):
-                        breit[k] = b
-                        breit_klasse[k] = hw
-                if hw != "service" and len(w.nodes) >= 2:
-                    # Grad im Netz ohne Zufahrten: Endpunkt zählt 1, Punkt mittendrin 2
-                    for i, n in enumerate(w.nodes):
-                        grad[n.ref] = grad.get(n.ref, 0) + (1 if i in (0, len(w.nodes) - 1) else 2)
-                if len(w.nodes) >= 2 and hw in KLASSE_M and not unterirdisch(w.tags) and w.tags.get("area") != "yes":
-                    for k in (w.nodes[0].ref, w.nodes[-1].ref):
-                        enden.setdefault(k, []).append(b)
+def haltelinie(mitte, u, von, bis, furt=None):
+    """Haltelinie in lokalen Metern: `mitte` auf der Wegachse, u Fahrtrichtung, von … bis seitlicher Bereich (m, positiv =
+    rechts der Fahrtrichtung). Rechtwinklig zur Fahrtrichtung; an einer schiefen Furt (Richtung `furt`) gleichlaufend
+    mit ihr, wie auf schiefen Kreuzungen markiert."""
+    rx, ry = u[1], -u[0]
+    if furt is not None:
+        cos = furt[0] * rx + furt[1] * ry
+        if cos < 0:
+            furt, cos = (-furt[0], -furt[1]), -cos
+        return [(mitte[0] + furt[0] * von / cos, mitte[1] + furt[1] * von / cos),
+                (mitte[0] + furt[0] * bis / cos, mitte[1] + furt[1] * bis / cos)]
+    return [(mitte[0] + rx * von, mitte[1] + ry * von), (mitte[0] + rx * bis, mitte[1] + ry * bis)]
 
-    Zaehler().apply_file(str(pfad), filters=[osmium.filter.KeyFilter("highway")])
-    kreuzung = {k for k, v in nutzung.items() if v >= 2}
+
+class _Gitter:
+    """Wegstücke aller Fahrbahnen nach Zellen (etwa 55 m): „liegt dieser Punkt im Band einer anderen Fahrbahn?“"""
+    ZB, ZL, RAND_B, RAND_L = 0.0005, 0.0008, 0.00015, 0.00024
+
+    def __init__(self):
+        self.zellen = {}
+
+    def aufnehmen(self, weg, linie):
+        for k in range(len(linie) - 1):
+            (x0, y0), (x1, y1) = linie[k], linie[k + 1]
+            for cx in range(int(math.floor((min(x0, x1) - self.RAND_L) / self.ZL)), int(math.floor((max(x0, x1) + self.RAND_L) / self.ZL)) + 1):
+                for cy in range(int(math.floor((min(y0, y1) - self.RAND_B) / self.ZB)), int(math.floor((max(y0, y1) + self.RAND_B) / self.ZB)) + 1):
+                    self.zellen.setdefault((cx, cy), []).append((weg, x0, y0, x1, y1))
+
+    def bei(self, lon, lat):
+        return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
+
+
+def markierungen_bauen(roh, geteilt, furten=None):
+    """Gesammelte Rohdaten → ([(kind, [(lon, lat), …], extra)], zaehler). geteilt: Knoten, an denen nicht geglättet wird
+    (wie in der Ebene „strassen“); furten: {Knoten: (kind, Richtung, schief)} aus uebergaenge_bauen."""
+    knoten = roh["knoten"]
+    furten = furten or {}
+    aus = []
+    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0}
+
+    # Punkte: Ampel-Furten, Zebrastreifen, Ampeln und Stoppschilder
+    # nur gezeichnete Furten (ohne Angabe der Übergänge: alle Ampel-Übergangspunkte)
+    if furten:
+        ampel_querung = {k for k, f in furten.items() if f[0] == "ampel"}
+    else:
+        ampel_querung = {k for k, (_x, _y, t) in knoten.items() if t.get("highway") == "crossing" and art(t) == "ampel"}
+    zebra = {k for k, f in furten.items() if f[0] == "zebra"}
+    ampel_richtung, ampel_punkt = {}, set()
+    for k, (_x, _y, t) in knoten.items():
+        if t.get("highway") in ("traffic_signals", "stop"):
+            r = t.get("traffic_signals:direction") or t.get("direction")
+            if r in ("forward", "backward"):
+                ampel_richtung[k] = r
+            elif t.get("highway") == "traffic_signals":
+                ampel_punkt.add(k)
+
+    # Netz: Grad ohne Zufahrten (Endpunkt 1, mittendrin 2), breiteste Fahrbahn je Knoten, Wegenden
+    grad, breit, breit_klasse, enden = {}, {}, {}, {}
+    for t, refs, _p in roh["strassen"]:
+        hw = t["highway"]
+        b = band_m(t)
+        for i, k in enumerate(refs):
+            grad[k] = grad.get(k, 0) + (1 if i in (0, len(refs) - 1) else 2)
+            if b > breit.get(k, 0.0):
+                breit[k] = b
+                breit_klasse[k] = hw
+        if not unterirdisch(t) and t.get("area") != "yes":
+            for k in (refs[0], refs[-1]):
+                enden.setdefault(k, []).append(b)
+    # echte Kreuzungen und Einmündungen; wo nur zwei Wegstücke aneinanderstoßen, laufen die Linien durch
+    echt = {k for k, g in grad.items() if g >= 3}
     # Breite des anderen Wegs an einem reinen Übergang (genau zwei Wege, beide enden dort): dorthin läuft das Band aus
-    uebergang = {k: e for k, e in enden.items() if len(e) == 2 and nutzung.get(k) == 2}
-    # Kreuzungsflächen (Durchsicht der Nutzerin 14.12.: Flecken zwischen den Straßenteilen der Kreuzung) – runde Fläche
-    # in der Breite der breitesten Fahrbahn, füllt die Zwickel zwischen den geraden Bandenden
-    # – nur an echten Kreuzungen (Grad ≥ 3 ohne Zufahrten), nicht an Stoßstellen zweier Wegstücke (vorher 205 000 Flächen)
-    platz_knoten = {k for k in kreuzung if k in breit_klasse and breit_klasse[k] in KLASSE_M and grad.get(k, 0) >= 3}
-    platz_breite = {k: breit[k] for k in platz_knoten}
-    # Abstand, um den Markierungen vor einer Kreuzung enden: halbe Breite der breitesten Fahrbahn dort plus 2,5 m,
-    # mindestens 7 m (Durchsicht 14.12.: an der Frankfurter Allee liefen Leitlinien bis in die Kreuzung)
-    vorlauf = {k: max(7.0, breit[k] / 2 + 2.5) for k in kreuzung}
-    del nutzung, breit, enden
-    halt_zellen, platz_gesehen = set(), set()
+    uebergang = {k: e for k, e in enden.items() if len(e) == 2 and grad.get(k) == 2}
 
+    # 1. Durchgang: Wege vorbereiten (geglättet wie die Ebene „strassen“, Längen, Spuren) und ins Gitter legen
+    wege, gitter, an_knoten = [], _Gitter(), {}
+    for t, refs0, punkte in roh["strassen"]:
+        hw = t["highway"]
+        if unterirdisch(t) or t.get("area") == "yes":
+            continue
+        xy, bezug = lokal(punkte)
+        # runde Kurven wie die Ebene „strassen“ (deckungsgleich): feste Punkte bleiben, die anderen fallen weg
+        fest = {i for i, r in enumerate(refs0) if r in geteilt or r in knoten}
+        xy, abbild = glaetten(xy, fest, BOGEN_MAX_M["strasse"])
+        refs = [None] * len(xy)
+        for alt_i, neu_i in abbild.items():
+            refs[neu_i] = refs0[alt_i]
+        if t.get("oneway") == "-1":
+            xy, refs = xy[::-1], refs[::-1]
+        s = laengen(xy)
+        if s[-1] < 3:
+            continue
+        sp = spuren(t)
+        vor, rueck = sp if sp else ((1, 0) if einbahn(t) else (1, 1))
+        w = {"t": t, "hw": hw, "sp": sp, "vor": vor, "rueck": rueck, "n": vor + rueck, "breite": band_m(t), "xy": xy,
+             "bezug": bezug, "refs": refs, "s": s, "g": global_(xy, bezug), "nr": len(wege)}
+        gitter.aufnehmen(w, w["g"])
+        for r in refs:
+            if r is not None:
+                an_knoten.setdefault(r, set()).add(w["nr"])
+        wege.append(w)
+    verbunden = [set() for _ in wege]
+    for nummern in an_knoten.values():
+        if len(nummern) > 1:
+            for a in nummern:
+                verbunden[a] |= nummern
+    quer_knoten = ampel_querung | zebra
+    # Wegenden: wie weit ist es von dort auf diesem Weg bis zur nächsten Kreuzung bzw. Furt? (über die Stoßstelle hinweg)
+    ende_kreuzung, ende_querung = {}, {}
+    for w in wege:
+        refs, s = w["refs"], w["s"]
+        for ziel, menge in ((ende_kreuzung, echt), (ende_querung, quer_knoten)):
+            stellen = [s[i] for i, r in enumerate(refs) if r in menge]
+            if stellen:
+                for e, wo in ((refs[0], 0.0), (refs[-1], s[-1])):
+                    if grad.get(e) == 2:
+                        d = min(abs(x - wo) for x in stellen)
+                        if d <= NAH_M:
+                            ziel.setdefault(e, []).append((w["nr"], d))
+
+    def arme(w, ref):
+        """Richtungen (Einheitsvektoren, vom Knoten weg) des Wegs an einem seiner festen Knoten."""
+        aus_, xy = [], w["xy"]
+        for i, r in enumerate(w["refs"]):
+            if r != ref:
+                continue
+            for j in (i - 1, i + 1):
+                if 0 <= j < len(xy):
+                    dx, dy = xy[j][0] - xy[i][0], xy[j][1] - xy[i][1]
+                    l = math.hypot(dx, dy)
+                    if l > 0.01:
+                        aus_.append((dx / l, dy / l))
+        return aus_
+
+    vorlauf_merker = {}
+
+    def quer_vorlauf(w, ref):
+        """Abstand, um den die Längslinien dieses Wegs vor und hinter einer Kreuzung enden: halbe Breite der breitesten
+        Fahrbahn, die dort quert oder einmündet, plus 2,5 m (mindestens 5 m). None: dort stößt nur die eigene Straße
+        an (Fortsetzung, Gabelung) – die Linien laufen durch; wo sich die Bänder decken, fallen sie ohnehin weg.
+        (Vorher zählte die breiteste Fahrbahn am Knoten, auch die eigene: an jeder Einmündung einer Wohnstraße fehlten
+        auf einer vierstreifigen Fahrbahn 18 m Leitlinie.)"""
+        schluessel = (w["nr"], ref)
+        if schluessel in vorlauf_merker:
+            return vorlauf_merker[schluessel]
+        eigene = arme(w, ref)
+        groesste = None
+        for j in an_knoten.get(ref, ()):
+            if j == w["nr"]:
+                continue
+            for ax, ay in arme(wege[j], ref):
+                if all(abs(ax * ex + ay * ey) > 0.87 for ex, ey in eigene):
+                    continue
+                if groesste is None or wege[j]["breite"] > groesste:
+                    groesste = wege[j]["breite"]
+        v = None if groesste is None else max(5.0, groesste / 2 + 2.5)
+        vorlauf_merker[schluessel] = v
+        return v
+
+    def jenseits(tabelle, e, nr):
+        werte = [d for j, d in tabelle.get(e, ()) if j != nr]
+        return min(werte) if werte else None
+
+    def fremd(lon, lat, u, nr, rand=0.3):
+        """Liegt der Punkt im Band einer anderen Fahrbahn, die mit dieser verbunden ist oder sie kreuzt? u: eigene
+        Richtung (Meter). Gleichlaufende, getrennte Richtungsfahrbahnen zählen nicht (ihre Bänder dürfen sich berühren)."""
+        my, mx = meter_je_grad(lat)
+        for w2, x0, y0, x1, y1 in gitter.bei(lon, lat):
+            if w2["nr"] == nr:
+                continue
+            ax, ay = (x0 - lon) * mx, (y0 - lat) * my
+            dx, dy = (x1 - x0) * mx, (y1 - y0) * my
+            l2 = dx * dx + dy * dy
+            if l2 < 1e-4:
+                continue
+            tt = -(ax * dx + ay * dy) / l2
+            if tt <= 0.0 or tt >= 1.0:
+                continue
+            ln = math.sqrt(l2)
+            if abs(ax * dy - ay * dx) / ln >= w2["breite"] / 2 - rand:
+                continue
+            if w2["nr"] in verbunden[nr] or abs(u[0] * dx + u[1] * dy) / ln < 0.87:
+                return True
+        return False
+
+    def sichtbare(teil, bezug, nr):
+        """Linie (lokale Meter) → Stücke ohne die Teile, die im Band einer anderen Fahrbahn liegen (Probe alle 2,5 m)."""
+        x0, y0, mx, my = bezug
+        proben = []                                  # (Punkt, Eckpunkt der Linie?, frei?)
+        for a, b in zip(teil, teil[1:]):
+            lang = math.hypot(b[0] - a[0], b[1] - a[1])
+            if lang < 1e-6:
+                continue
+            u = ((b[0] - a[0]) / lang, (b[1] - a[1]) / lang)
+            n = max(1, int(math.ceil(lang / 2.5)))
+            for j in range(1 if proben else 0, n + 1):
+                p = (a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n)
+                proben.append((p, j in (0, n), not fremd(x0 + p[0] / mx, y0 + p[1] / my, u, nr)))
+        if all(ok for _p, _e, ok in proben):
+            return [teil] if len(teil) >= 2 else []
+        laeufe, lauf, vorher = [], [], None
+        for p, ecke, ok in proben:
+            if ok:
+                if not lauf:
+                    lauf = [p]
+                elif ecke:
+                    lauf.append(p)
+                vorher = p
+            elif lauf:
+                if lauf[-1] != vorher:
+                    lauf.append(vorher)
+                laeufe.append(lauf)
+                lauf = []
+        if lauf:
+            laeufe.append(lauf)
+        z["verdeckt"] += 1
+        return [l for l in laeufe if len(l) >= 2 and laengen(l)[-1] >= 2.0]
+
+    halt_orte = {}       # Zelle → [(x, y, ux, uy)] schon gesetzter Haltelinien (Mitte, Fahrtrichtung)
+    platz_gesehen = set()
+
+    def halt_neu(lon, lat, u):
+        """Doppelte Haltelinien (Ampel und Furt wenige Meter auseinander, an der Furt geteilte Wege): je Fahrtrichtung
+        nur eine im Umkreis – höchstens 9 m längs und 3 m seitlich versetzt."""
+        my, mx = meter_je_grad(lat)
+        cx, cy = int(math.floor(lon * mx / 12.0)), int(math.floor(lat * my / 12.0))
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for ox, oy, ou in halt_orte.get((cx + i, cy + j), ()):
+                    dx, dy = (lon - ox) * mx, (lat - oy) * my
+                    if ou[0] * u[0] + ou[1] * u[1] > 0.7 and abs(dx * u[0] + dy * u[1]) < 9.0 and abs(dx * u[1] - dy * u[0]) < 3.0:
+                        return False
+        halt_orte.setdefault((cx, cy), []).append((lon, lat, u))
+        return True
+
+    def haltelinien(w, furt_runde):
+        """Haltelinien eines Wegs: vor jeder Ampel-Furt je Fahrtrichtung (erste Runde – ihre Lage richtet sich nach der
+        Furt), dann an Ampeln und Stoppschildern mit Richtung und an Ampeln auf Einbahn-Fahrbahnen (zweite Runde; liegt
+        dort schon eine, bleibt es bei der an der Furt)."""
+        t, breite, rueck = w["t"], w["breite"], w["rueck"]
+        xy, bezug, refs, s, nr = w["xy"], w["bezug"], w["refs"], w["s"], w["nr"]
+        ende, spur = s[-1], breite / w["n"]
+        pos_echt = [(s[i], r) for i, r in enumerate(refs) if r in echt]
+        enden_hier = ((0.0, refs[0]), (ende, refs[-1]))
+
+        def ausfahrt(wo, vorwaerts):
+            """Kommt der Verkehr an dieser Stelle gerade aus einer Kreuzung (näher als die nächste voraus)? Dann ist es
+            die Ausfahrt: dort steht keine Haltelinie (sie lag sonst zwischen Furt und Kreuzung, in der Kreuzung)."""
+            hinter, voraus = [], []
+            for wj, _r in pos_echt:
+                d = (wo - wj) if vorwaerts else (wj - wo)
+                (hinter if d >= 0 else voraus).append(abs(d))
+            for (we, e), ist_hinten in ((enden_hier[0], vorwaerts), (enden_hier[1], not vorwaerts)):
+                d = jenseits(ende_kreuzung, e, nr)
+                if d is not None:
+                    (hinter if ist_hinten else voraus).append(abs(wo - we) + d)
+            return bool(hinter) and min(hinter) <= NAH_M and (not voraus or min(hinter) < min(voraus))
+
+        halte = halte_je_weg[nr]                     # (Stelle, vorwärts, Neigung) der Haltelinien dieses Wegs
+        mitten_drin = ende < NAH_M and refs[0] in echt and refs[-1] in echt
+        for i, ref in enumerate(refs):
+            if ref is None or ref in echt or mitten_drin:
+                continue
+            seiten = []                              # (vorwärts, Abstand vor dem Punkt, Richtung einer schiefen Furt)
+            if furt_runde:
+                if ref in ampel_querung:
+                    f = furten.get(ref)
+                    schief = f[1] if f is not None and f[2] else None
+                    seiten = [(True, HALT_VOR_M, schief)] + ([(False, HALT_VOR_M, schief)] if rueck else [])
+            elif ref in ampel_querung:
+                pass
+            elif ref in ampel_richtung:
+                if ampel_richtung[ref] == "forward" or rueck:
+                    seiten = [(ampel_richtung[ref] == "forward", 0.0, None)]
+            elif ref in ampel_punkt and einbahn(t):
+                seiten = [(True, 0.0, None)]
+            for vorwaerts, zurueck, schief in seiten:
+                if vorwaerts:
+                    a, b = (-breite / 2 + rueck * spur, breite / 2)
+                else:
+                    a, b = (-breite / 2, -breite / 2 + rueck * spur)
+                if not vorwaerts:
+                    a, b = -b, -a                    # seitlich von der Fahrtrichtung aus gesehen
+                wo = s[i] - zurueck if vorwaerts else s[i] + zurueck
+                if zurueck and ausfahrt(wo, vorwaerts):
+                    continue
+                za = zufahrt_achse(xy, s, wo, vorwaerts)
+                if za is None:
+                    continue
+                furt_richtung = None
+                if schief is not None:
+                    u = za[1]
+                    cos = abs(schief[0] * u[1] - schief[1] * u[0])
+                    if cos >= 0.707:
+                        # schiefe Furt bis 45°: Haltelinie gleichlaufend mit der Furt, der Abstand zählt rechtwinklig zu ihr
+                        furt_richtung = schief
+                        mehr = zurueck / cos
+                    else:
+                        # noch schiefer: rechtwinklig bleiben und so weit zurück, dass die Linie vor der Furt endet
+                        mehr = min(18.0, zurueck / max(cos, 0.3) + max(abs(a), abs(b)) * math.sqrt(1 - cos * cos) / max(cos, 0.3))
+                    wo = s[i] - mehr if vorwaerts else s[i] + mehr
+                    za = zufahrt_achse(xy, s, wo, vorwaerts)
+                    if za is None:
+                        continue
+                mitte, u = za
+                strich = haltelinie(mitte, u, a, b, furt_richtung)
+                # Neigung einer schiefen Haltelinie: Meter in Fahrtrichtung je Meter nach rechts
+                neigung = 0.0
+                if furt_richtung is not None:
+                    qr = furt_richtung[0] * u[1] - furt_richtung[1] * u[0]
+                    neigung = (furt_richtung[0] * u[0] + furt_richtung[1] * u[1]) / qr
+                g = global_(strich, bezug)
+                gm = global_([mitte, ((strich[0][0] + strich[1][0]) / 2, (strich[0][1] + strich[1][1]) / 2)], bezug)
+                if fremd(gm[1][0], gm[1][1], u, nr) or fremd(gm[0][0], gm[0][1], u, nr):
+                    z["verdeckt"] += 1
+                    continue
+                if not halt_neu(gm[1][0], gm[1][1], u):
+                    continue
+                halte.append((wo, vorwaerts, neigung))
+                aus.append(("halt", g, None))
+                z["halt"] += 1
+
+    halte_je_weg = [[] for _ in wege]
+    for runde in (True, False):
+        for w in wege:
+            haltelinien(w, runde)
+
+    for w in wege:
+        t, hw, sp, vor, rueck, n, breite = w["t"], w["hw"], w["sp"], w["vor"], w["rueck"], w["n"], w["breite"]
+        xy, bezug, refs, s, nr = w["xy"], w["bezug"], w["refs"], w["s"], w["nr"]
+        ende = s[-1]
+        eins = einbahn(t)
+        spur = breite / n
+        rad = {seite for seite in ("left", "right") if t.get(f"cycleway:{seite}") == "lane" or t.get("cycleway:both") == "lane"
+               or (t.get("cycleway") == "lane" and (seite == "right" or not eins))}
+        pos_echt = [(s[i], r) for i, r in enumerate(refs) if r in echt]
+        pos_quer = [(s[i], r) for i, r in enumerate(refs) if r in quer_knoten]
+        enden_hier = ((0.0, refs[0]), (ende, refs[-1]))
+
+        # Kreuzungsflächen an den Knoten dieses Wegs (je Knoten einmal): rund, in der Breite der breitesten Fahrbahn –
+        # füllt die Zwickel zwischen den geraden Bandenden (Durchsicht der Nutzerin 14.12.)
+        for (lon, lat), ref in zip(w["g"], refs):
+            if ref in echt and ref not in platz_gesehen:
+                platz_gesehen.add(ref)
+                r_m = breit[ref] / 2 + 0.2
+                my_, mx_ = meter_je_grad(lat)
+                ring = [(lon + r_m * math.cos(2 * math.pi * j / 20) / mx_, lat + r_m * math.sin(2 * math.pi * j / 20) / my_)
+                        for j in range(20)]
+                aus.append(("platz", ring, (round(breit[ref], 1), breit_klasse[ref])))
+                z["plaetze"] += 1
+
+        # Band; an reinen Übergängen läuft es auf die Mitte zur Nachbarbreite aus (höchstens 15 m). Der Auslauf ist eine
+        # Fläche mit geraden Kanten – als Stufen sprang das Band in der Breite (F254, Nutzerin 14.12.2026).
+        ziel_a = ziel_e = None
+        for vorn, ref in ((True, refs[0]), (False, refs[-1])):
+            e = uebergang.get(ref)
+            if e and abs(e[0] - e[1]) > 0.4:
+                ander = e[1] if abs(e[0] - breite) < abs(e[1] - breite) else e[0]
+                if vorn:
+                    ziel_a = (breite + ander) / 2
+                else:
+                    ziel_e = (breite + ander) / 2
+        lauf = min(15.0, ende / 3)
+        von, bis = (lauf if ziel_a is not None else 0.0), (ende - lauf if ziel_e is not None else ende)
+        teil = stueck(xy, s, von, bis)
+        if len(teil) >= 2:
+            aus.append(("fahrbahn", global_(teil, bezug), (round(breite, 1), hw)))
+        for ziel, a0, a1, am_anfang in ((ziel_a, 0.0, lauf, True), (ziel_e, ende - lauf, ende, False)):
+            if ziel is None:
+                continue
+            st = stueck(xy, s, a0, a1)
+            if len(st) < 2:
+                continue
+            aus.append(("fahrbahn", global_(st, bezug), (round(min(ziel, breite), 1), hw)))
+            ls = laengen(st)
+            links, rechts = versetzen(st, -1.0), versetzen(st, 1.0)
+            ring_l, ring_r = [], []
+            for p, pl, pr, wo in zip(st, links, rechts, ls):
+                anteil = wo / ls[-1] if am_anfang else 1 - wo / ls[-1]       # 0 am Wegende, 1 zur Wegmitte
+                halb = (ziel + (breite - ziel) * anteil) / 2
+                ring_l.append((p[0] + (pl[0] - p[0]) * halb, p[1] + (pl[1] - p[1]) * halb))
+                ring_r.append((p[0] + (pr[0] - p[0]) * halb, p[1] + (pr[1] - p[1]) * halb))
+            aus.append(("platz", global_(ring_l + ring_r[::-1], bezug), (round(max(ziel, breite), 1), hw)))
+        z["fahrbahnen"] += 1
+
+        # kurze Wege zwischen zwei Kreuzungen oder Furten liegen in der Kreuzung (Verbindung der Richtungsfahrbahnen,
+        # Stück zwischen Furt und Kreuzung): dort keine Linien, Pfeile und Haltelinien
+        innen = ende < NAH_M and all(r in echt or r in quer_knoten for r in (refs[0], refs[-1]))
+
+        halte = halte_je_weg[nr]
+
+        # Abschnitte ohne Längslinien: Kreuzungen, Furten und Zebrastreifen (von der Haltelinie an), das Stück zwischen
+        # Furt und Kreuzung – auch wenn der Weg dazwischen geteilt ist. An einer schiefen Haltelinie endet jede Linie
+        # dort, wo die Haltelinie sie trifft (darum je seitlichem Abstand d eigens gerechnet).
+        def halt_bei(h, d):
+            wo, vorwaerts, neigung = h
+            return wo + neigung * d if vorwaerts else wo - neigung * (-d)
+
+        frei_merker = {}
+
+        def frei_fuer(d):
+            d = round(d, 2)
+            if d in frei_merker:
+                return frei_merker[d]
+            if innen:
+                frei_merker[d] = []
+                return []
+            sperren = []
+            for wo, r in pos_echt:
+                v = quer_vorlauf(w, r)
+                if v is not None:
+                    sperren.append((wo - v, wo + v))
+            for wo, r in pos_quer:
+                h = HALT_VOR_M if r in ampel_querung else ZEBRA_FREI_M
+                nah = [halt_bei(x, d) for x in halte if abs(x[0] - wo) < 20.0]
+                a, b = min([wo - h] + nah), max([wo + h] + nah)
+                sperren.append((a, b))
+                for wj, _r in pos_echt:
+                    if abs(wj - wo) <= NAH_M:
+                        sperren.append((min(a, wj), max(b, wj)))
+                for we, e in enden_hier:
+                    dk = jenseits(ende_kreuzung, e, nr)
+                    if dk is not None and abs(wo - we) + dk <= NAH_M:
+                        sperren.append((min(a, we), max(b, we)))
+            for wj, _r in pos_echt:
+                for we, e in enden_hier:
+                    dq = jenseits(ende_querung, e, nr)
+                    if dq is not None and abs(wj - we) + dq <= NAH_M:
+                        sperren.append((min(wj, we), max(wj, we)))
+            for x in halte:                           # Ampel ohne Furt: Linien enden an der Haltelinie
+                sperren.append((halt_bei(x, d) - 0.3, halt_bei(x, d) + 0.3))
+            frei_merker[d] = frei_stuecke(ende, sperren)
+            return frei_merker[d]
+
+        def linie(kind, d, gegen=False):
+            """Längslinie im seitlichen Abstand d über die freien Abschnitte. gegen: Die Linie läuft gegen die
+            Wegrichtung – so beginnt die Strichelung zwischen Fahrstreifen der Vorwärtsrichtung an der Haltelinie mit
+            einem ganzen Strich, wie auf der Straße (sonst endete sie davor mit einer Lücke von bis zu 6 m)."""
+            for von_, bis_ in frei_fuer(d):
+                # lange Linien teilen, im Takt der Striche (die Strichelung läuft über die Teilung weiter)
+                grenzen = [von_]
+                if gegen:
+                    grenzen = [bis_]
+                    while grenzen[-1] - STUECK_MAX_M > von_ + 0.5:
+                        grenzen.append(grenzen[-1] - STUECK_MAX_M)
+                    grenzen.append(von_)
+                    grenzen.reverse()
+                else:
+                    while grenzen[-1] + STUECK_MAX_M < bis_ - 0.5:
+                        grenzen.append(grenzen[-1] + STUECK_MAX_M)
+                    grenzen.append(bis_)
+                for g0, g1 in zip(grenzen, grenzen[1:]):
+                    teil_ = stueck(xy, s, g0, g1)
+                    if len(teil_) < 2:
+                        continue
+                    for sicht in sichtbare(versetzen(teil_, d), bezug, nr):
+                        aus.append((kind, global_(sicht[::-1] if gegen else sicht, bezug), None))
+                        name = kind.split("-")[0]
+                        z[name] = z.get(name, 0) + 1
+
+        if sp:
+            for k in range(1, n):
+                d = -breite / 2 + k * spur
+                if k == rueck:
+                    linie("mitte-voll" if n >= 4 else "mitte", d)
+                else:
+                    linie("leit", d, gegen=k > rueck)
+            # Pfeile: vorwärts vor dem Ende, rückwärts vor dem Anfang – vor der Haltelinie, sonst vor der Kreuzung
+            for vorwaerts, tag in ((True, "turn:lanes" if not rueck else "turn:lanes:forward"), (False, "turn:lanes:backward")):
+                wert = t.get(tag) or (t.get("turn:lanes") if vorwaerts and not rueck else None)
+                if not wert or ende < 25 or innen:
+                    continue
+                arten = wert.split("|")
+                if len(arten) != (vor if vorwaerts else rueck):
+                    continue
+                we, e = enden_hier[1] if vorwaerts else enden_hier[0]
+                eigene = [h for h in halte if h[1] == vorwaerts and abs(h[0] - we) <= 70.0]
+                halt = (max(eigene) if vorwaerts else min(eigene)) if eigene else None
+                if halt:
+                    wo = (halt[0] - PFEIL_VOR_M) if vorwaerts else (halt[0] + PFEIL_VOR_M)
+                else:
+                    abstand = ((quer_vorlauf(w, e) or 3.0) + PFEIL_VOR_M) if e in echt else 9.0
+                    wo = we - abstand if vorwaerts else we + abstand
+                if wo < 6 or wo > ende - 6:
+                    continue
+                za = zufahrt_achse(xy, s, wo, vorwaerts)
+                if za is None:
+                    continue
+                (px_, py_), (ux, uy) = za
+                for i, a in enumerate(arten):
+                    # Fahrstreifen von links nach rechts, seitlich von der Fahrtrichtung aus (positiv = rechts)
+                    if vorwaerts:
+                        d = -breite / 2 + (rueck + i + 0.5) * spur
+                    else:
+                        d = breite / 2 - (rueck - i - 0.5) * spur
+                    mitte = (px_ + uy * d, py_ - ux * d)
+                    if halt and halt[2]:                # schiefe Haltelinie: jeder Pfeil gleich weit vor ihr
+                        mitte = (mitte[0] + ux * halt[2] * d, mitte[1] + uy * halt[2] * d)
+                    gm = global_([mitte, (mitte[0] - ux * 5.0, mitte[1] - uy * 5.0)], bezug)
+                    if fremd(gm[0][0], gm[0][1], (ux, uy), nr) or fremd(gm[1][0], gm[1][1], (ux, uy), nr):
+                        z["verdeckt"] += 1
+                        continue
+                    for strich in pfeil(mitte, (ux, uy), a):
+                        aus.append(("pfeil", global_(strich, bezug), None))
+                    z["pfeile"] += 1
+        for seite in rad:
+            linie("rad", (breite / 2 - 1.6) * (1 if seite == "right" else -1))
+    return aus, z
+
+
+def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None):
+    """OSM → [(kind, [(lon, lat), …], extra)] der Stufe C."""
+    if roh is None:
+        roh = sammeln(pfad)
     if geteilt is None:
         geteilt = geteilte_knoten(pfad)
-    ampel_querung, ampel_richtung = set(), {}
-    aus = []
-    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0}
-
-    class Leser(osmium.SimpleHandler):
-        def node(self, n):
-            t = n.tags
-            if t.get("highway") == "crossing" and art(t) == "ampel":
-                ampel_querung.add(n.id)
-            elif t.get("highway") in ("traffic_signals", "stop"):
-                r = t.get("traffic_signals:direction") or t.get("direction")
-                if r in ("forward", "backward"):
-                    ampel_richtung[n.id] = r
-
-        def way(self, w):
-            t = w.tags
-            hw = t.get("highway")
-            # Zufahrten (service) ohne eigenes Band: die Straßenlinie reicht, und es sind die meisten Wege (Größe)
-            if hw not in KLASSE_M or hw == "service" or unterirdisch(t) or t.get("area") == "yes":
-                return
-            lage = [(p.ref, (p.lon, p.lat)) for p in w.nodes if p.location.valid()]
-            if len(lage) < 2:
-                return
-            sp = spuren(t)
-            rad = {s for s in ("left", "right") if t.get(f"cycleway:{s}") == "lane" or t.get("cycleway:both") == "lane"
-                   or (t.get("cycleway") == "lane" and (s == "right" or not einbahn(t)))}
-            hat_ampel = any(r in ampel_querung or r in ampel_richtung for r, _ in lage)
-            # Band für jede Autostraße (Durchsicht 14.12.: ohne Spurangaben fehlte es, die Straße wurde plötzlich
-            # schmaler); Markierungen weiter nur mit echten Angaben
-            xy, bezug = lokal([o for _, o in lage])
-            # runde Kurven wie die Ebene „strassen“ (deckungsgleich): feste Punkte bleiben, die anderen fallen weg
-            fest = {i for i, (r, _) in enumerate(lage) if r in geteilt or r in ampel_querung or r in ampel_richtung}
-            xy, abbild = glaetten(xy, fest, BOGEN_MAX_M["strasse"])
-            refs = [None] * len(xy)
-            for alt_i, neu_i in abbild.items():
-                refs[neu_i] = lage[alt_i][0]
-            lage = list(zip(refs, global_(xy, bezug)))
-            s = laengen(xy)
-            if s[-1] < 3:
-                return
-            vor, rueck = sp if sp else ((1, 0) if einbahn(t) else (1, 1))
-            n = vor + rueck
-            breite = max(KLASSE_M[hw], n * SPUR_M) if sp else KLASSE_M[hw]
-            if t.get("oneway") == "-1":
-                xy, lage = xy[::-1], lage[::-1]
-                s = laengen(xy)
-            # Kreuzungen: Markierungen enden davor
-            frei, alt = [], 0.0
-            for i, (ref, _) in enumerate(lage):
-                if ref in kreuzung:
-                    r = vorlauf[ref]
-                    if s[i] - r > alt:
-                        frei.append((alt, s[i] - r))
-                    alt = s[i] + r
-            if s[-1] > alt:
-                frei.append((alt, s[-1]))
-
-            # kurze Wege zwischen zwei Kreuzungen liegen meist in der Kreuzung (Verbindung der Richtungsfahrbahnen):
-            # dort keine Linien und Pfeile
-            innen = lage[0][0] in kreuzung and lage[-1][0] in kreuzung and s[-1] < 30
-
-            def linie(kind, d):
-                if innen:
-                    return
-                for von, bis in frei:
-                    teil = stueck(xy, s, von, bis)
-                    if len(teil) >= 2:
-                        aus.append((kind, global_(versetzen(teil, d), bezug), None))
-                        z[kind.split("-")[0]] = z.get(kind.split("-")[0], 0) + 1
-
-            # Kreuzungsflächen an den Knoten dieses Wegs (je Knoten einmal)
-            for ref, (lon, lat) in lage:
-                if ref in platz_knoten and ref not in platz_gesehen:
-                    platz_gesehen.add(ref)
-                    r_m = platz_breite[ref] / 2 + 0.2
-                    my_, mx_ = meter_je_grad(lat)
-                    ring = [(lon + r_m * math.cos(2 * math.pi * j / 20) / mx_, lat + r_m * math.sin(2 * math.pi * j / 20) / my_)
-                            for j in range(20)]
-                    aus.append(("platz", ring, (round(platz_breite[ref], 1), breit_klasse[ref])))
-                    z["plaetze"] = z.get("plaetze", 0) + 1
-            # Band, an reinen Übergängen auf die Mitte zur Nachbarbreite auslaufend (höchstens 15 m, 4 Stufen)
-            ziel_a = ziel_e = None
-            for idx_, ref in ((0, lage[0][0]), (-1, lage[-1][0])):
-                e = uebergang.get(ref)
-                if e and abs(e[0] - e[1]) > 0.4:
-                    ander = e[1] if abs(e[0] - breite) < abs(e[1] - breite) else e[0]
-                    if idx_ == 0:
-                        ziel_a = (breite + ander) / 2
-                    else:
-                        ziel_e = (breite + ander) / 2
-            lauf = min(15.0, s[-1] / 3)
-            stufen = 4
-            von, bis = (lauf if ziel_a is not None else 0.0), (s[-1] - lauf if ziel_e is not None else s[-1])
-            teil = stueck(xy, s, von, bis)
-            if len(teil) >= 2:
-                aus.append(("fahrbahn", global_(teil, bezug), (round(breite, 1), hw)))
-            for ziel, anfang in ((ziel_a, True), (ziel_e, False)):
-                if ziel is None:
-                    continue
-                for j in range(stufen):
-                    a0, a1 = (j * lauf / stufen, (j + 1) * lauf / stufen) if anfang else (s[-1] - (j + 1) * lauf / stufen, s[-1] - j * lauf / stufen)
-                    # Breite dieser Stufe: am Wegende die Zielbreite, zur Wegmitte hin die eigene
-                    w_ = ziel + (breite - ziel) * ((j + 0.5) / stufen)
-                    st = stueck(xy, s, a0, a1)
-                    if len(st) >= 2:
-                        aus.append(("fahrbahn", global_(st, bezug), (round(w_, 1), hw)))
-            z["fahrbahnen"] += 1
-            if sp:
-                spur = breite / n
-                for k in range(1, n):
-                    d = -breite / 2 + k * spur
-                    if k == rueck:
-                        linie("mitte-voll" if n >= 4 else "mitte", d)
-                    else:
-                        linie("leit", d)
-                # Pfeile: vorwärts vor dem Ende, rückwärts vor dem Anfang
-                for richtung, tag, ende in (("vor", "turn:lanes" if not rueck else "turn:lanes:forward", True),
-                                            ("rueck", "turn:lanes:backward", False)):
-                    wert = t.get(tag) or (t.get("turn:lanes") if richtung == "vor" and not rueck else None)
-                    if not wert or s[-1] < 25 or innen:
-                        continue
-                    arten = wert.split("|")
-                    zahl = vor if richtung == "vor" else rueck
-                    if len(arten) != zahl:
-                        continue
-                    abstand = (vorlauf.get(lage[-1 if ende else 0][0], 0.0)) + 9.0
-                    wo = s[-1] - abstand if ende else abstand
-                    # Pfeile stehen vor der Haltelinie (Durchsicht 14.12.: an der Möllendorffstraße lagen sie dahinter):
-                    # gibt es nahe dem Ende eine Ampel, 8 m vor deren Haltelinie
-                    ampeln = [s[i] for i, (r, _) in enumerate(lage)
-                              if (r in ampel_querung and r not in kreuzung) or r in ampel_richtung]
-                    if ende:
-                        nah = [x for x in ampeln if x >= s[-1] - 45]
-                        if nah:
-                            wo = min(wo, min(nah) - 3.5 - 8.0)
-                    else:
-                        nah = [x for x in ampeln if x <= 45]
-                        if nah:
-                            wo = max(wo, max(nah) + 3.5 + 8.0)
-                    if wo < 4 or wo > s[-1] - 4:
-                        continue
-                    pb = punkt_bei(xy, s, min(max(wo, 0), s[-1]))
-                    if pb is None:
-                        continue
-                    (px_, py_), (ux, uy) = pb
-                    if not ende:
-                        ux, uy = -ux, -uy
-                    for i, a in enumerate(arten):
-                        if richtung == "vor":
-                            d = -breite / 2 + (rueck + i + 0.5) * spur
-                        else:
-                            d = -breite / 2 + (rueck - i - 0.5) * spur
-                        mitte = (px_ - uy * d * (1 if ende else -1) * -1, py_ + ux * d * (1 if ende else -1) * -1)
-                        # rechts der Laufrichtung des Wegs: (uy_w, -ux_w); bei rückwärts ist u gedreht
-                        if ende:
-                            mitte = (px_ + uy * d, py_ - ux * d)
-                        else:
-                            mitte = (px_ - uy * d, py_ + ux * d)
-                        for strich in pfeil(mitte, (ux, uy), a):
-                            aus.append(("pfeil", global_(strich, bezug), None))
-                        z["pfeile"] += 1
-            for seite in rad:
-                d = (breite / 2 - 1.6) * (1 if seite == "right" else -1)
-                linie("rad", d)
-            # Haltelinien
-            for i, (ref, _) in enumerate(lage):
-                if ref in ampel_querung or ref in ampel_richtung:
-                    if ref in kreuzung and ref not in ampel_richtung:
-                        continue
-                    seiten = []
-                    if ref in ampel_richtung:
-                        seiten = [(ampel_richtung[ref] == "forward", 0.0)]
-                    else:
-                        seiten = [(True, 3.5)] + ([] if not rueck and sp else [(False, 3.5)])
-                        if not sp and einbahn(t):
-                            seiten = [(True, 3.5)]
-                    for vorwaerts, zurueck in seiten:
-                        wo = s[i] - zurueck if vorwaerts else s[i] + zurueck
-                        pb = punkt_bei(xy, s, min(max(wo, 0), s[-1]))
-                        if pb is None:
-                            continue
-                        (px_, py_), (ux, uy) = pb
-                        rx, ry = uy, -ux
-                        if einbahn(t) or (sp and not rueck):
-                            a, b = -breite / 2, breite / 2
-                        elif vorwaerts:
-                            a, b = -breite / 2 + rueck * (breite / n), breite / 2
-                        else:
-                            a, b = -breite / 2, -breite / 2 + rueck * (breite / n)
-                        strich = [(px_ + rx * a, py_ + ry * a), (px_ + rx * b, py_ + ry * b)]
-                        g = global_(strich, bezug)
-                        # doppelte Haltelinien (Ampel und Querung wenige Meter auseinander, Durchsicht 14.12. Köpenick):
-                        # je Fahrtrichtung nur eine im Umkreis von etwa 12 m
-                        mx, my = (g[0][0] + g[1][0]) / 2, (g[0][1] + g[1][1]) / 2
-                        zelle = (round(mx * 16000), round(my * 24000), round(math.degrees(math.atan2(uy, ux) if vorwaerts else math.atan2(-uy, -ux)) / 45) % 8)
-                        if any((zelle[0] + i, zelle[1] + j, zelle[2]) in halt_zellen for i in (-1, 0, 1) for j in (-1, 0, 1)):
-                            continue
-                        halt_zellen.add(zelle)
-                        aus.append(("halt", g, None))
-                        z["halt"] += 1
-
-    Leser().apply_file(str(pfad), locations=True, filters=[osmium.filter.KeyFilter("highway")])
-    return aus, z
+    if furten is None:
+        furten = uebergaenge_bauen(roh)[3]
+    return markierungen_bauen(roh, geteilt, furten)
 
 
 # ---------- Runde Kurven (W90, 14.12.2026) ----------
@@ -866,9 +1351,9 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
     """→ {(x, y): Kachelbytes} (unkomprimiert) für diesen Zoom."""
     sammlung = {}
 
-    def kacheln_von(punkte):
+    def kacheln_von(punkte, einheiten=PUFFER):
         xs, ys = zip(*(kachel_xy(lon, lat, zoom) for lon, lat in punkte))
-        rand = PUFFER / EXTENT
+        rand = einheiten / EXTENT
         return [(x, y) for x in range(math.floor(min(xs) - rand), math.floor(max(xs) + rand) + 1)
                 for y in range(math.floor(min(ys) - rand), math.floor(max(ys) + rand) + 1)]
 
@@ -887,13 +1372,27 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
                 sammlung.setdefault((x, y), {"u": [], "i": []})["i"].append((3, befehle, {"kind": "insel"}))
     for kind, punkte, extra in markierungen:
         flaeche = kind == "platz"
+        tags = {"kind": kind}
+        if extra is not None:
+            tags["b"] = str(extra[0])
+            tags["klasse"] = extra[1]
+        if kind == "fahrbahn":
+            # Das Band ist bis 26 m breit: Es gehört in jede Kachel, in die seine halbe Breite reicht (mit dem festen
+            # Rand von 6 m fehlte es in der Nachbarkachel – das Band war an der Kachelkante abgeschnitten, die Linien
+            # daneben lagen frei: F254), und wird auf diesen Rand zugeschnitten (lange Wege liefen sonst aus dem
+            # Zahlenbereich der Kachel)
+            einheit = 40075016.686 * math.cos(math.radians(punkte[0][1])) / (1 << zoom) / EXTENT
+            rand = max(PUFFER, int((float(extra[0]) / 2 + 1.5) / einheit) + 4)
+            kxy = [kachel_xy(lon, lat, zoom) for lon, lat in punkte]
+            for x, y in kacheln_von(punkte, rand):
+                for teil in zuschneiden([((kx - x) * EXTENT, (ky - y) * EXTENT) for kx, ky in kxy], rand):
+                    befehle = linie_befehle(teil)
+                    if befehle:
+                        sammlung.setdefault((x, y), {"u": [], "i": []}).setdefault("m", []).append((2, befehle, tags))
+            continue
         for x, y in kacheln_von(punkte):
             befehle = ring_befehle(px(punkte, zoom, x, y)) if flaeche else linie_befehle(px(punkte, zoom, x, y))
             if befehle:
-                tags = {"kind": kind}
-                if extra is not None:
-                    tags["b"] = str(extra[0])
-                    tags["klasse"] = extra[1]
                 sammlung.setdefault((x, y), {"u": [], "i": []}).setdefault("m", []).append((3 if flaeche else 2, befehle, tags))
     for merkmale, punkte in strassen:
         kxy = [kachel_xy(lon, lat, zoom) for lon, lat in punkte]
@@ -963,7 +1462,8 @@ def main():
     if len(argumente) != 2:
         sys.exit(__doc__)
     anfang = time.time()
-    linien, flaechen, zaehler = lesen(argumente[0])
+    roh = sammeln(argumente[0])
+    linien, flaechen, zaehler, furten = uebergaenge_bauen(roh)
     markierungen, strassen, geteilt = [], [], None
     if "--markierungen" in sys.argv or "--kurven" in sys.argv:
         geteilt = geteilte_knoten(argumente[0])
@@ -972,9 +1472,9 @@ def main():
         zaehler["strassen"] = len(strassen)
         print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
     if "--markierungen" in sys.argv:
-        markierungen, zm = markierungen_lesen(argumente[0], geteilt)
+        markierungen, zm = markierungen_bauen(roh, geteilt, furten)
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
-        print(f"  Markierungen (Stufe C, Entwurf): {zm}")
+        print(f"  Markierungen (Stufe C): {zm}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen)
     groesse = Path(argumente[1]).stat().st_size
     print(f"  Straßenraum: {meta['uebergaenge']} Übergänge (zebra {meta['zebra']}, ampel {meta['ampel']}, markiert "

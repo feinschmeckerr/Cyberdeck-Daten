@@ -296,3 +296,221 @@ class BandTest(unittest.TestCase):
         breiten = sorted({e[0] for k, _p, e in aus if k == "fahrbahn"})
         self.assertGreater(len(breiten), 2)
         self.assertTrue(any(8.5 < b < 13.0 for b in breiten))
+
+
+# ---------- Markierungen wie in Wirklichkeit (15.12.2026): Übergänge am Fahrbahnrand, Haltelinien, Linienenden ----------
+
+LAT0, LON0 = 52.5, 13.4
+MY, MX = sr.meter_je_grad(LAT0)
+
+
+def ort(x, y):
+    """Meter (ostwärts, nordwärts) um den Bezugspunkt → (lon, lat)."""
+    return (LON0 + x / MX, LAT0 + y / MY)
+
+
+def meter(p):
+    return ((p[0] - LON0) * MX, (p[1] - LAT0) * MY)
+
+
+def weg(tags, punkte):
+    """punkte: [(Knoten-id, x, y)] → Eintrag wie in sammeln()."""
+    return (tags, [k for k, _x, _y in punkte], [ort(x, y) for _k, x, y in punkte])
+
+
+def roh(strassen=(), querungen=(), knoten=None, zufahrten=()):
+    return {"knoten": {k: (*ort(x, y), t) for k, (x, y, t) in (knoten or {}).items()}, "strassen": list(strassen),
+            "zufahrten": list(zufahrten), "querungen": list(querungen), "inseln": [], "inseln_zu_gross": 0}
+
+
+AMPEL = {"highway": "crossing", "crossing": "traffic_signals"}
+ZEBRA = {"highway": "crossing", "crossing": "zebra"}
+
+
+class UebergangAmFahrbahnrand(unittest.TestCase):
+    def test_querung_fast_rechtwinklig_wird_rechtwinklig_und_endet_am_rand(self):
+        lauf = (math.sin(math.radians(15)), math.cos(math.radians(15)))        # 15° neben dem rechten Winkel
+        linie, richtung, schief = sr.querung_linie(ort(0, 0), (1.0, 0.0), 10.0, lauf)
+        a, b = meter(linie[0]), meter(linie[1])
+        self.assertFalse(schief)
+        self.assertAlmostEqual(a[0], b[0], delta=0.05)                         # rechtwinklig zur Fahrbahn (ostwärts)
+        self.assertAlmostEqual(abs(a[1]), 5.0, delta=0.05)                     # von Bord zu Bord, nicht darüber hinaus
+        self.assertAlmostEqual(abs(b[1]), 5.0, delta=0.05)
+        self.assertAlmostEqual(abs(richtung[1]), 1.0, delta=0.01)
+
+    def test_schiefe_querung_behaelt_die_richtung_und_endet_am_rand(self):
+        lauf = (math.sin(math.radians(40)), math.cos(math.radians(40)))
+        linie, _richtung, schief = sr.querung_linie(ort(0, 0), (1.0, 0.0), 10.0, lauf)
+        a, b = meter(linie[0]), meter(linie[1])
+        self.assertTrue(schief)
+        self.assertAlmostEqual(abs(a[1]), 5.0, delta=0.05)
+        self.assertAlmostEqual(abs(b[1]), 5.0, delta=0.05)
+        self.assertAlmostEqual(math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 180, 40.0, delta=0.5)
+
+    def test_querung_laengs_der_fahrbahn_faellt_weg(self):
+        lauf = (math.sin(math.radians(75)), math.cos(math.radians(75)))
+        self.assertIsNone(sr.querung_linie(ort(0, 0), (1.0, 0.0), 10.0, lauf))
+
+    def test_fahrbahn_an_stossstelle_und_einmuendung(self):
+        durch = [(8.5, ort(-10, 0), ort(0, 0), ort(10, 0))]
+        achse, breite = sr.fahrbahn_an(durch)
+        self.assertAlmostEqual(abs(achse[0]), 1.0, delta=0.01)
+        self.assertEqual(breite, 8.5)
+        stoss = [(8.5, ort(-10, 0), ort(0, 0), None), (13.0, None, ort(0, 0), ort(10, 1))]
+        achse, breite = sr.fahrbahn_an(stoss)
+        self.assertGreater(abs(achse[0]), 0.99)
+        self.assertAlmostEqual(breite, 10.75)
+        ecke = [(8.5, ort(-10, 0), ort(0, 0), None), (8.5, None, ort(0, 0), ort(0, 10))]
+        self.assertIsNone(sr.fahrbahn_an(ecke))
+        self.assertIsNone(sr.fahrbahn_an(durch + [(6, None, ort(0, 0), ort(0, 10))]))
+
+    def test_weg_ueber_zwei_fahrbahnen_und_insel_gibt_zwei_stuecke(self):
+        # zwei Richtungsfahrbahnen (je 2 Fahrstreifen, Einbahn) 14 m auseinander, der Übergangsweg läuft von Gehweg zu
+        # Gehweg (y −12 … +26) über die Mittelinsel
+        ein = {"highway": "primary", "lanes": "2", "oneway": "yes"}
+        r = roh(strassen=[weg(ein, [(1, -100, 0), (2, 0, 0), (3, 100, 0)]), weg(ein, [(4, 100, 14), (5, 0, 14), (6, -100, 14)])],
+                querungen=[weg({"footway": "crossing", "crossing": "traffic_signals"},
+                               [(10, 1, -12), (2, 0, 0), (11, 0, 7), (5, 0, 14), (12, -1, 26)])])
+        linien, _f, z, furten = sr.uebergaenge_bauen(r)
+        self.assertEqual(len(linien), 2)
+        self.assertEqual(set(furten), {2, 5})
+        for kind, _syn, punkte in linien:
+            self.assertEqual(kind, "ampel")
+            a, b = meter(punkte[0]), meter(punkte[1])
+            self.assertAlmostEqual(math.hypot(b[0] - a[0], b[1] - a[1]), 10.0, delta=0.1)      # Band primary: 10 m
+            self.assertAlmostEqual(a[0], b[0], delta=0.05)
+        ys = sorted(round(meter(p)[1]) for _k, _s, punkte in linien for p in punkte)
+        self.assertEqual(ys, [-5, 5, 9, 19])                                    # nichts auf Gehweg (−12, 26) und Insel (7)
+
+    def test_punkt_neben_einem_weg_uebergang_gibt_keine_zweite_linie(self):
+        zwei = {"highway": "secondary", "lanes": "2"}
+        r = roh(strassen=[weg(zwei, [(1, -50, 0), (2, 0, 0), (7, 4, 0), (3, 50, 0)])],
+                querungen=[weg({"footway": "crossing"}, [(10, 0, -8), (2, 0, 0), (11, 0, 8)])],
+                knoten={2: (0, 0, AMPEL), 7: (4, 0, AMPEL)})
+        linien, _f, z, _furten = sr.uebergaenge_bauen(r)
+        self.assertEqual(len(linien), 1)
+        self.assertEqual(z["doppelt"], 1)
+
+
+class HaltelinienUndLinienenden(unittest.TestCase):
+    """Eine Straße ostwärts (zwei Fahrstreifen je Richtung, 13 m) mit Ampel-Furt bei x = 0 und Kreuzung bei x = 15."""
+
+    def setUp(self):
+        vier = {"highway": "primary", "lanes": "4", "turn:lanes:forward": "left|through"}
+        quer = {"highway": "secondary", "lanes": "2"}
+        self.roh = roh(
+            strassen=[weg(vier, [(1, -150, 0), (2, 0, 0), (3, 15, 0)]),
+                      weg({"highway": "primary", "lanes": "4"}, [(3, 15, 0), (4, 150, 0)]),
+                      weg(quer, [(5, 15, -100), (3, 15, 0), (6, 15, 100)])],
+            querungen=[weg({"footway": "crossing"}, [(10, 0, -12), (2, 0, 0), (11, 0, 12)])],
+            knoten={2: (0, 0, AMPEL)})
+        _l, _f, _z, self.furten = sr.uebergaenge_bauen(self.roh)
+        self.aus, self.z = sr.markierungen_bauen(self.roh, {3}, self.furten)
+
+    def art(self, kind):
+        return [[meter(p) for p in punkte] for k, punkte, _e in self.aus if k.startswith(kind)]
+
+    def test_eine_haltelinie_rechtwinklig_ueber_die_eigene_richtung_vor_der_furt(self):
+        halt = self.art("halt")
+        self.assertEqual(len(halt), 1)                           # nicht auf der Ausfahrtseite zwischen Furt und Kreuzung
+        (ax, ay), (bx, by) = halt[0]
+        self.assertAlmostEqual(ax, bx, delta=0.05)               # rechtwinklig zur Fahrstreifenachse
+        self.assertAlmostEqual(ax, -sr.HALT_VOR_M, delta=0.05)   # Furt: Linien bei ±1,8 m → über 1 m Abstand
+        self.assertLess(ax + 0.25, -1.8 - 1.0)
+        self.assertAlmostEqual(min(ay, by), -6.5, delta=0.05)    # vom rechten Rand …
+        self.assertAlmostEqual(max(ay, by), 0.0, delta=0.05)     # … bis zur Mittellinie, nicht über die Gegenrichtung
+
+    def test_laengslinien_enden_an_der_haltelinie_und_fehlen_bis_hinter_die_kreuzung(self):
+        linien = [l for l in self.art("leit") + self.art("mitte") if all(abs(y) < 7 for _x, y in l)]   # ohne Querstraße
+        self.assertTrue(linien)
+        for linie in linien:
+            for x, _y in linie:
+                self.assertFalse(-sr.HALT_VOR_M + 0.01 < x < 15 + 4.25 + 2.4, x)
+        # die Leitlinie der Zufahrt beginnt an der Haltelinie (Strichelung von dort aus)
+        zufahrt = [l for l in self.art("leit") if l[0][1] < -1 and l[-1][0] < 0]
+        self.assertTrue(zufahrt)
+        self.assertAlmostEqual(zufahrt[0][0][0], -sr.HALT_VOR_M - 0.3, delta=0.05)     # Kante der 0,5 m breiten Linie
+
+    def test_pfeile_stehen_vor_der_haltelinie_im_eigenen_fahrstreifen(self):
+        pfeile = self.art("pfeil")
+        self.assertEqual(self.z["pfeile"], 2)
+        for strich in pfeile:
+            for x, y in strich:
+                self.assertLess(x, -sr.HALT_VOR_M - 0.5)
+                self.assertTrue(-6.5 < y < 0.0)
+
+    def test_schiefe_furt_haltelinie_laeuft_mit(self):
+        linie = sr.haltelinie((0.0, 0.0), (1.0, 0.0), -3.0, 3.0, (math.sin(math.radians(30)), math.cos(math.radians(30))))
+        (ax, ay), (bx, by) = linie
+        self.assertAlmostEqual(abs(ay), 3.0, delta=0.01)
+        self.assertAlmostEqual(abs(by), 3.0, delta=0.01)
+        self.assertAlmostEqual(math.degrees(math.atan2(abs(bx - ax), abs(by - ay))), 30.0, delta=0.1)
+
+    def test_zufahrt_achse_verlaengert_ueber_das_wegende(self):
+        xy = [(0.0, 0.0), (20.0, 0.0), (22.0, 1.0)]              # kurzer Knick am Ende
+        s = sr.laengen(xy)
+        punkt, u = sr.zufahrt_achse([(0.0, 0.0), (20.0, 0.0)], [0.0, 20.0], 22.0, True)
+        self.assertAlmostEqual(punkt[0], 22.0)
+        self.assertAlmostEqual(u[0], 1.0)
+        _punkt, u = sr.zufahrt_achse(xy, s, s[-1], True)
+        self.assertGreater(u[0], 0.97)                           # Sehne über 6 m, nicht das schräge Endstück (0,89)
+        self.assertIsNone(sr.zufahrt_achse(xy, s, 40.0, True))
+
+
+class Gabelung(unittest.TestCase):
+    def test_keine_linien_wo_sich_zwei_fahrbahnen_decken(self):
+        # eine Fahrbahn teilt sich bei x = 0 in zwei Einbahn-Äste, die langsam auseinanderlaufen (F254)
+        ast = {"highway": "primary", "lanes": "3", "oneway": "yes"}
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "4", "oneway": "yes"}, [(1, -120, 0), (2, 0, 0)]),
+                          weg(ast, [(2, 0, 0), (3, 120, 20)]), weg(dict(ast), [(2, 0, 0), (4, 120, -20)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        self.assertGreater(z["verdeckt"], 0)
+        for kind, punkte, _e in aus:
+            if kind != "leit":
+                continue
+            for p in punkte:
+                x, y = meter(p)
+                if x <= 0.5:
+                    continue
+                # jede Linie liegt im Band ihres Asts (10 m breit) – aber nie zugleich im Band des anderen
+                abstaende = [abs(y - steigung * x) / math.hypot(1, steigung) for steigung in (20 / 120, -20 / 120)]
+                self.assertGreaterEqual(max(abstaende), 5.0 - 0.35, (x, y))
+
+    def test_einmuendung_einer_wohnstrasse_unterbricht_nur_kurz(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "4", "oneway": "yes"}, [(1, -100, 0), (2, 0, 0), (3, 100, 0)]),
+                          weg({"highway": "residential"}, [(2, 0, 0), (5, 0, 80)])])
+        aus, _z = sr.markierungen_bauen(r, {2})
+        xs = sorted(meter(p)[0] for k, punkte, _e in aus if k == "leit" for p in punkte)
+        luecke = min(x for x in xs if x > 0) - max(x for x in xs if x < 0)
+        self.assertAlmostEqual(luecke, 2 * (6 / 2 + 2.5), delta=0.5)      # vorher 2 × 9 m (eigene Breite statt der Wohnstraße)
+
+
+class BandInDerNachbarkachel(unittest.TestCase):
+    def test_breites_band_neben_der_kachelkante_kommt_in_beide_kacheln(self):
+        # Band 26 m breit, Achse 9 m neben der Kachelkante (weiter als der feste Rand von 6 m): F254
+        zoom = 16
+        x, y = sr.kachel_xy(LON0, LAT0, zoom)
+        kante_lon = math.floor(x) / (1 << zoom) * 360 - 180
+        einheit = 40075016.686 * math.cos(math.radians(LAT0)) / (1 << zoom) / sr.EXTENT
+        lon = kante_lon + 9.0 / einheit / sr.EXTENT / (1 << zoom) * 360
+        band = ("fahrbahn", [(lon, LAT0 - 0.0002), (lon, LAT0 + 0.0002)], (26.0, "primary"))
+        kacheln = sr.kacheln_bauen([], [], zoom, [band])
+        self.assertIn((math.floor(x), math.floor(y)), kacheln)
+        self.assertIn((math.floor(x) - 1, math.floor(y)), kacheln)
+
+    def test_lange_linie_wird_im_takt_der_striche_geteilt(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "2", "oneway": "yes"}, [(1, 0, 0), (2, 1000, 0)])])
+        aus, _z = sr.markierungen_bauen(r, set())
+        leit = [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "leit"]
+        self.assertGreater(len(leit), 3)
+        for linie in leit:
+            lang = abs(linie[-1][0] - linie[0][0])
+            self.assertLessEqual(lang, sr.STUECK_MAX_M + 0.5)
+        ganze = [abs(l[-1][0] - l[0][0]) for l in leit if abs(l[-1][0] - l[0][0]) > sr.STUECK_MAX_M - 1]
+        for lang in ganze:
+            rest = lang % sr.STRICH_M
+            self.assertLess(min(rest, sr.STRICH_M - rest), 0.3)
+
+    def test_frei_stuecke(self):
+        self.assertEqual(sr.frei_stuecke(100.0, [(40, 60), (-5, 10), (55, 70)]), [(10, 40), (70, 100.0)])
+        self.assertEqual(sr.frei_stuecke(50.0, [(0, 60)]), [])
