@@ -226,3 +226,73 @@ class Datei(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KurvenTest(unittest.TestCase):
+    """W90 (14.12.2026): runde Kurven – sanfte Knicke werden Bögen, Ecken und feste Knoten bleiben."""
+
+    def test_sanfter_knick_wird_bogen(self):
+        xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
+        neu, abbild = sr.glaetten(xy, set(), 30.0)
+        self.assertGreater(len(neu), 3)
+        self.assertEqual(neu[0], xy[0])
+        self.assertEqual(neu[-1], xy[-1])
+        self.assertNotIn(xy[1], neu)
+
+    def test_ecke_bleibt(self):
+        xy = [(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)]
+        neu, _ = sr.glaetten(xy, set(), 30.0)
+        self.assertEqual(neu, xy)
+
+    def test_fester_knoten_bleibt(self):
+        xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
+        neu, abbild = sr.glaetten(xy, {1}, 30.0)
+        self.assertEqual(neu, xy)
+        self.assertEqual(abbild[1], 1)
+
+    def test_bogen_bleibt_nah_an_der_linie(self):
+        xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
+        neu, _ = sr.glaetten(xy, set(), 30.0)
+        # höchster Abstand zum Knick: Bogen geht nicht weiter weg als die halbe Strecke
+        self.assertTrue(all(math.hypot(x - 50.0, y) <= 26.0 for x, y in neu[1:-1]))
+
+    def test_zuschneiden(self):
+        teile = sr.zuschneiden([(-1000, 100), (5000, 100)], 48)
+        self.assertEqual(teile, [[(-48, 100), (4144, 100)]])
+
+    def test_bool_in_ebene(self):
+        daten = sr.ebene("strassen", [(2, sr.linie_befehle([(0, 0), (10, 10)]), {"kind": "rail", "tunnel": True})])
+        self.assertIn(bytes([7 << 3 | 0, 1]), daten)
+
+
+class BandTest(unittest.TestCase):
+    """W90 (14.12.2026, Nutzerin): Band auch ohne Spurangaben, Auslauf bei Breitenwechsel, Kreuzungsflächen."""
+
+    def _osm(self, inhalt):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "probe.osm"
+        p.write_text('<?xml version="1.0"?><osm version="0.6">' + inhalt + "</osm>")
+        return p
+
+    def test_band_ohne_spuren_und_platz(self):
+        knoten = "".join(f'<node id="{i}" lat="52.5" lon="{13.40 + i * 0.0005:.4f}" version="1"/>' for i in range(1, 6))
+        knoten += '<node id="9" lat="52.5005" lon="13.4015" version="1"/>'
+        wege = ('<way id="1" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="highway" v="residential"/></way>'
+                '<way id="2" version="1"><nd ref="3"/><nd ref="4"/><nd ref="5"/><tag k="highway" v="primary"/><tag k="lanes" v="4"/></way>'
+                '<way id="3" version="1"><nd ref="3"/><nd ref="9"/><tag k="highway" v="residential"/></way>')
+        aus, z = sr.markierungen_lesen(self._osm(knoten + wege))
+        arten = [k for k, _p, _e in aus]
+        self.assertIn("fahrbahn", arten)
+        self.assertEqual(arten.count("platz"), 1)
+        breiten = sorted({e[0] for k, _p, e in aus if k == "fahrbahn"})
+        self.assertIn(6.0, breiten)
+        self.assertIn(13.0, breiten)
+
+    def test_auslauf_bei_breitenwechsel(self):
+        knoten = "".join(f'<node id="{i}" lat="52.5" lon="{13.40 + i * 0.001:.4f}" version="1"/>' for i in range(1, 4))
+        wege = ('<way id="1" version="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="secondary"/><tag k="lanes" v="2"/></way>'
+                '<way id="2" version="1"><nd ref="2"/><nd ref="3"/><tag k="highway" v="secondary"/><tag k="lanes" v="4"/></way>')
+        aus, _z = sr.markierungen_lesen(self._osm(knoten + wege))
+        breiten = sorted({e[0] for k, _p, e in aus if k == "fahrbahn"})
+        self.assertGreater(len(breiten), 2)
+        self.assertTrue(any(8.5 < b < 13.0 for b in breiten))
