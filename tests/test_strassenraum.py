@@ -197,12 +197,12 @@ class Datei(unittest.TestCase):
             self.assertEqual(meta["zebra"], "1")
             self.assertEqual(meta["inseln"], "1")
             db = sqlite3.connect(ziel)
-            zoom, spalte, zeile, daten = db.execute("SELECT * FROM tiles WHERE zoom_level = 17 LIMIT 1").fetchone()
-            x, y = (math.floor(v) for v in sr.kachel_xy(13.4, 52.5, 17))
+            zoom, spalte, zeile, daten = db.execute("SELECT * FROM tiles WHERE zoom_level = 16 LIMIT 1").fetchone()
+            x, y = (math.floor(v) for v in sr.kachel_xy(13.4, 52.5, 16))
             if spalte == x:
-                self.assertEqual(zeile, (1 << 17) - 1 - y)      # TMS: Zeile von unten
+                self.assertEqual(zeile, (1 << 16) - 1 - y)      # TMS: Zeile von unten
             self.assertTrue(entschluesseln(gzip.decompress(daten)))
-            self.assertEqual(db.execute("SELECT value FROM metadata WHERE name = 'fassung'").fetchone()[0], "1")
+            self.assertEqual(db.execute("SELECT value FROM metadata WHERE name = 'fassung'").fetchone()[0], "2")
             db.close()
             fehler, hinweise = [], []
             pruefen.datenbank(ziel, fehler, hinweise)

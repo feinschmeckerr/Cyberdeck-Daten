@@ -1,6 +1,6 @@
 """Prüft die fertigen Dateien eines Landes vor dem Packen (daten-lauf.sh): jede SQLite/MBTiles-Datei lesbar und heil
 (PRAGMA quick_check), nicht leer, die Fassungen wie erwartet (merkmale 2 mit Bahnhof-Angaben, gebaeude 4 mit
-Gebäudeteilen, strassenraum 1 mit Übergängen), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
+Gebäudeteilen, strassenraum 2 mit Übergängen), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
 
     python3 werkzeuge/pruefen.py <ordner mit den Ergebnissen eines Landes>
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 SPERRE_HOECHST = 2  # kanten_sperre.u1: Poller
 PFLICHT = ("suchindex.sqlite", "suchwoerter.sqlite", "merkmale.sqlite", "gebaeude.mbtiles", "strassennetz")
-FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 1}
+FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 2}
 
 
 def fassung(db):

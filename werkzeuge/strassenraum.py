@@ -30,10 +30,12 @@ import sys
 import time
 from pathlib import Path
 
-FASSUNG = 1
-ZOOMS = (16, 17)
+FASSUNG = 2                 # 2: nur Zoom 16, Ebenen markierungen und strassen (W90 Stufe C)
+# Nur Zoom 16 (0,15 m je Einheit reichen bis Zoom 20; darüber dehnt MapLibre die Kachel) – mit 16 und 17 war Berlin
+# samt Markierungen und Kurven 74 MB groß (14.12.)
+ZOOMS = (16,)
 EXTENT = 4096
-PUFFER = 48                 # Einheiten Rand, die ein Objekt über die Kachelkante hinaus mitgenommen wird
+PUFFER = 64                 # Einheiten Rand, die ein Objekt über die Kachelkante hinaus mitgenommen wird
 INSEL_MAX_QM = 5000
 # Fahrbahnbreite in Metern nach Straßenklasse – dieselben Maße wie die Straßen im Stil (kartenstil-probe.mjs, FAHRBAHN_M)
 KLASSE_M = {"motorway": 10, "trunk": 10, "primary": 10, "secondary": 8.5, "tertiary": 7.5, "unclassified": 6,
@@ -370,7 +372,7 @@ def markierungen_lesen(pfad, geteilt=None):
     import osmium
 
     autostrassen = set(KLASSE_M) | {"living_street"}
-    nutzung, breit, breit_klasse, enden = {}, {}, {}, {}
+    nutzung, breit, breit_klasse, enden, grad = {}, {}, {}, {}, {}
 
     class Zaehler(osmium.SimpleHandler):
         def way(self, w):
@@ -383,6 +385,10 @@ def markierungen_lesen(pfad, geteilt=None):
                     if b > breit.get(k, 0.0):
                         breit[k] = b
                         breit_klasse[k] = hw
+                if hw != "service" and len(w.nodes) >= 2:
+                    # Grad im Netz ohne Zufahrten: Endpunkt zählt 1, Punkt mittendrin 2
+                    for i, n in enumerate(w.nodes):
+                        grad[n.ref] = grad.get(n.ref, 0) + (1 if i in (0, len(w.nodes) - 1) else 2)
                 if len(w.nodes) >= 2 and hw in KLASSE_M and not unterirdisch(w.tags) and w.tags.get("area") != "yes":
                     for k in (w.nodes[0].ref, w.nodes[-1].ref):
                         enden.setdefault(k, []).append(b)
@@ -393,7 +399,8 @@ def markierungen_lesen(pfad, geteilt=None):
     uebergang = {k: e for k, e in enden.items() if len(e) == 2 and nutzung.get(k) == 2}
     # Kreuzungsflächen (Durchsicht der Nutzerin 14.12.: Flecken zwischen den Straßenteilen der Kreuzung) – runde Fläche
     # in der Breite der breitesten Fahrbahn, füllt die Zwickel zwischen den geraden Bandenden
-    platz_knoten = {k for k in kreuzung if k in breit_klasse and breit_klasse[k] in KLASSE_M}
+    # – nur an echten Kreuzungen (Grad ≥ 3 ohne Zufahrten), nicht an Stoßstellen zweier Wegstücke (vorher 205 000 Flächen)
+    platz_knoten = {k for k in kreuzung if k in breit_klasse and breit_klasse[k] in KLASSE_M and grad.get(k, 0) >= 3}
     platz_breite = {k: breit[k] for k in platz_knoten}
     # Abstand, um den Markierungen vor einer Kreuzung enden: halbe Breite der breitesten Fahrbahn dort plus 2,5 m,
     # mindestens 7 m (Durchsicht 14.12.: an der Frankfurter Allee liefen Leitlinien bis in die Kreuzung)
@@ -420,7 +427,8 @@ def markierungen_lesen(pfad, geteilt=None):
         def way(self, w):
             t = w.tags
             hw = t.get("highway")
-            if hw not in KLASSE_M or unterirdisch(t) or t.get("area") == "yes":
+            # Zufahrten (service) ohne eigenes Band: die Straßenlinie reicht, und es sind die meisten Wege (Größe)
+            if hw not in KLASSE_M or hw == "service" or unterirdisch(t) or t.get("area") == "yes":
                 return
             lage = [(p.ref, (p.lon, p.lat)) for p in w.nodes if p.location.valid()]
             if len(lage) < 2:
@@ -968,7 +976,7 @@ def main():
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
         print(f"  Markierungen (Stufe C, Entwurf): {zm}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen)
-    groesse = Path(sys.argv[2]).stat().st_size
+    groesse = Path(argumente[1]).stat().st_size
     print(f"  Straßenraum: {meta['uebergaenge']} Übergänge (zebra {meta['zebra']}, ampel {meta['ampel']}, markiert "
           f"{meta['markiert']}, davon aus Punkten errechnet {meta['errechnet']}), {meta['inseln']} Inseln, "
           f"{meta['kacheln']} Kacheln, {groesse / 1e6:.1f} MB, {time.time() - anfang:.0f} s")

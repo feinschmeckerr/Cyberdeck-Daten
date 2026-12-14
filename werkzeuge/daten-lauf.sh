@@ -17,8 +17,8 @@
 #   --welt        zusätzlich die Weltkarte (welt, weltosm; braucht Node ≥ 22)
 #   --fahrplan    zusätzlich den Fahrplan VBB (oepnv)
 #   --lod2        zusätzlich die 3D-Dächer Berlin und Brandenburg (lod2-berlin, lod2-brandenburg; dauert Stunden)
-#   --strassenraum  zusätzlich je Land strassenraum.mbtiles (Zebrastreifen, Ampel-Querungen, Verkehrsinseln; W90 Stufe B,
-#                 werkzeuge/strassenraum.py, wenige Sekunden, ~2 MB für Berlin). Standard aus, bis die Nutzerin freigibt;
+#   --strassenraum  zusätzlich je Land strassenraum.mbtiles (Zebrastreifen, Ampel-Querungen, Verkehrsinseln; W90 Stufe B;
+#                 Fahrbahn, Markierungen, runde Kurven; Stufe C – werkzeuge/strassenraum.py, ~1 min, ~21 MB für Berlin). Standard aus, bis die Nutzerin freigibt;
 #                 auch mit CYBERDECK_STRASSENRAUM=1. Ältere Apps übergehen die Datei.
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
 #   --nur-pruefen nur Voraussetzungen, App-Repo, Netz und Tests prüfen – nichts laden, nichts bauen
@@ -280,8 +280,9 @@ land_bauen() {
     schritt "Gebäudeteile genauer (gebaeudeteile.py)" "$PY" "$WERKZEUGE/gebaeudeteile.py" kartendaten/gebaeude.mbtiles \
       "kartendaten/osm/$land-latest.osm.pbf"
     if [ "$STRASSENRAUM" = 1 ]; then
-      schritt "Straßenraum (strassenraum.py)" "$PY" "$WERKZEUGE/strassenraum.py" "kartendaten/osm/$land-latest.osm.pbf" \
-        kartendaten/strassenraum.mbtiles
+      # W90 Stufe C: mit Fahrbahn, Markierungen und runden Kurven (Berlin ~21 MB, ~1 min)
+      schritt "Straßenraum (strassenraum.py)" "$PY" "$WERKZEUGE/strassenraum.py" --markierungen --kurven \
+        "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassenraum.mbtiles
     fi
     for e in geschosse eingaenge objekt; do
       if hat_erzeuger "$e-erzeugen.py"; then
