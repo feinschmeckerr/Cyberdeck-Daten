@@ -14,7 +14,10 @@ from pathlib import Path
 
 SPERRE_HOECHST = 2  # kanten_sperre.u1: Poller
 PFLICHT = ("suchindex.sqlite", "suchwoerter.sqlite", "merkmale.sqlite", "gebaeude.mbtiles", "strassennetz")
-FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 2}
+FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 2, "strassenrand.mbtiles": 1,
+           "baeume.mbtiles": 1}
+# Zusätze mit Kacheln und ihren Ebenen (W12 Straßenrand, W58 Bäume)
+ZUSATZ_EBENEN = {"strassenrand.mbtiles": {"rand", "zeichen"}, "baeume.mbtiles": {"baeume"}}
 
 
 def fassung(db):
@@ -52,6 +55,17 @@ def datenbank(pfad, fehler, hinweise):
                 ebenen = set()
             if not {"uebergaenge", "inseln"} <= ebenen:
                 fehler.append(f"strassenraum.mbtiles: Ebenen {sorted(ebenen)} statt uebergaenge, inseln")
+        if pfad.name in ZUSATZ_EBENEN:
+            # leer ist kein Fehler (ein Land ohne eingetragene Halteverbote) – nur ein Hinweis
+            if not db.execute("SELECT 1 FROM tiles LIMIT 1").fetchone():
+                hinweise.append(f"{pfad.name}: keine Kacheln")
+            try:
+                ebenen = {e["id"] for e in json.loads(db.execute("SELECT value FROM metadata WHERE name = 'json'")
+                                                      .fetchone()[0])["vector_layers"]}
+            except (TypeError, ValueError, KeyError):
+                ebenen = set()
+            if not ZUSATZ_EBENEN[pfad.name] <= ebenen:
+                fehler.append(f"{pfad.name}: Ebenen {sorted(ebenen)} statt {', '.join(sorted(ZUSATZ_EBENEN[pfad.name]))}")
         if pfad.name == "merkmale.sqlite" and not db.execute("SELECT 1 FROM merkmale LIMIT 1").fetchone():
             fehler.append("merkmale.sqlite: keine Merkmale")
         db.close()

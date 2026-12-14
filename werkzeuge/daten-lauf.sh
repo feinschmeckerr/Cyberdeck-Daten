@@ -20,6 +20,9 @@
 #   --strassenraum  zusätzlich je Land strassenraum.mbtiles (Zebrastreifen, Ampel-Querungen, Verkehrsinseln; W90 Stufe B;
 #                 Fahrbahn, Markierungen, runde Kurven; Stufe C – werkzeuge/strassenraum.py, ~80 s, ~22 MB für Berlin). Standard aus, bis die Nutzerin freigibt;
 #                 auch mit CYBERDECK_STRASSENRAUM=1. Ältere Apps übergehen die Datei.
+#   Immer je Land (W12/W58, 14.12.2026; Berlin zusammen ~20 s, ~6 MB): strassenrand.mbtiles (Halte-/Parkverbote je
+#                 Straßenseite, Verkehrszeichen – werkzeuge/strassenrand.py) und baeume.mbtiles (Einzelbäume und
+#                 Baumreihen – werkzeuge/baeume.py). Ältere Apps übergehen beide Dateien.
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
 #   --nur-pruefen nur Voraussetzungen, App-Repo, Netz und Tests prüfen – nichts laden, nichts bauen
 #   --trocken     nur zeigen, was laufen würde
@@ -287,6 +290,10 @@ land_bauen() {
       schritt "Straßenraum (strassenraum.py)" "$PY" "$WERKZEUGE/strassenraum.py" --markierungen --kurven \
         "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassenraum.mbtiles
     fi
+    # W12 Straßenrand und Verkehrszeichen, W58 Bäume – klein, immer dabei
+    schritt "Straßenrand (strassenrand.py)" "$PY" "$WERKZEUGE/strassenrand.py" \
+      "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassenrand.mbtiles
+    schritt "Bäume (baeume.py)" "$PY" "$WERKZEUGE/baeume.py" "kartendaten/osm/$land-latest.osm.pbf" kartendaten/baeume.mbtiles
     for e in geschosse eingaenge objekt; do
       if hat_erzeuger "$e-erzeugen.py"; then
         schritt "Objektakte: $e" "$PY" "tools/erzeugen/$e-erzeugen.py"
@@ -302,7 +309,8 @@ land_bauen() {
     [ "$TROCKEN" = 1 ] || [ -e "$k/$teil" ] || fehler "$land: $teil fehlt"
     lauf mv "$k/$teil" "$arbeit/ergebnis/"
   done
-  for teil in grenzen.sqlite geschosse.sqlite eingaenge.sqlite objekt.sqlite strassenraum.mbtiles; do
+  for teil in grenzen.sqlite geschosse.sqlite eingaenge.sqlite objekt.sqlite strassenraum.mbtiles strassenrand.mbtiles \
+      baeume.mbtiles; do
     if [ "$TROCKEN" = 1 ] || [ -f "$k/$teil" ]; then lauf mv "$k/$teil" "$arbeit/ergebnis/"; fi
   done
   lauf "$PY" "$WERKZEUGE/pruefen.py" "$arbeit/ergebnis" || fehler "$land: Prüfung der Dateien"

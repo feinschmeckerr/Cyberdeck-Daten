@@ -20,6 +20,8 @@ stehen in `laender` mit `art`, `fuer`, `optional` und `lizenz`; sie werden nur a
    "eingaenge": {"name": "Eingänge", "fassung": 2, "inhalt": "zusätzlich ebene, strasse, hausnummer, plz, ort, einheit, breite_m, hoehe_m"},
    "objekt":    {"name": "Objektakte", "fassung": 1, "inhalt": "Einspeisung, Feuermelder, …"},
    "strassenraum": {"name": "Straßenraum", "fassung": 1, "inhalt": "Übergänge (Zebra, Ampel) und Verkehrsinseln, Zoom 16–17", "nur": ["berlin"]},
+   "strassenrand": {"name": "Straßenrand", "fassung": 1, "inhalt": "Halte- und Parkverbote, Ladezonen je Straßenseite …, Zoom 16"},
+   "baeume":    {"name": "Bäume", "fassung": 1, "inhalt": "Einzelbäume und Baumreihen mit Krone und Laubart, Zoom 15–16"},
    "lod2":      {"name": "3D-Dächer (LoD2)", "fassung": 2, "inhalt": "Höfe richtig zerlegt", "optional": true, "nur": ["berlin", "brandenburg"]},
    "suchindex": {...}, "suchwoerter": {...}, "strassennetz": {...}, "grenzen": {...},
    "oepnv": {...}, "welt": {...}, "welt-osm": {...}
@@ -87,6 +89,27 @@ ohne `syn`: der Weg footway=crossing wie in OSM. Ebene `inseln` (Flächen, Auße
 (area:highway=traffic_island, traffic_calming=island, geschlossene Wege bis 5 000 m²). Nicht enthalten: Haltelinien,
 Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken. metadata: `uebergaenge`, `zebra`, `ampel`,
 `markiert`, `errechnet`, `inseln`, `kacheln`, `z_*` (Zähler des Laufs), `json` (vector_layers).
+
+### strassenrand.mbtiles (Fassung 1; metadata `fassung`=1, W12 „Verkehrszeichen“)
+Datei in jedem Länderpaket (`werkzeuge/strassenrand.py`, in `daten-lauf.sh` immer; Berlin ~1,8 MB, ~12 s), wie
+`gebaeude.mbtiles` in `kartendaten/details/<land>/`, vom Kern unter `/strassenrand/{z}/{x}/{y}.pbf` (nur Zoom 16, TMS;
+MapLibre dehnt die Kachel bis Zoom 22). Ältere Apps laden sie mit und übergehen sie.
+Ebene `rand` (Linien am Bordstein, um die halbe Fahrbahnbreite plus 0,6 m zur Seite versetzt, vor Kreuzungen gekürzt):
+`kind` = `halten` (no_stopping, Zeichen 283), `parken` (no_parking, 286), `laden` (loading_only, Ladezone); `zeit`=1 und
+`z` (opening_hours, „Mo-Fr 07:00-17:00“): gilt nur zu diesen Zeiten; `sonst` (Art zu den übrigen Zeiten), `mehr`
+(„kind@zeiten|…“), `grund` (restriction:reason), `frei` (ausgenommene Fahrzeuge, deutsch), `seite` (links/rechts in
+Wegrichtung), `name`, `osm` (Weg-Kennung). Ebene `zeichen` (Punkte): `z` Nummer der StVO (283, 286, 290.1, 290.2, 206,
+205, 350, 220, 267, 250, 260, 237, 239, 240, 241, 244.1, 325.1, 314, 315), `zs` Lage/Zusatzzeichen, `herkunft` schild,
+stopp, vorfahrt, zebra (Stopp, Vorfahrt, Zebra am rechten Fahrbahnrand in Fahrtrichtung). Nicht enthalten:
+Bewohnerparken, Gebühren, Parkdauer, Wege in Tunneln. metadata: `rand`, `halten`, `parken`, `laden`, `zeichen`,
+`kacheln`, `z_*`, `json` (vector_layers).
+
+### baeume.mbtiles (Fassung 1; metadata `fassung`=1, W58)
+Datei in jedem Länderpaket (`werkzeuge/baeume.py`, in `daten-lauf.sh` immer; Berlin ~4 MB, ~6 s), Kern
+`/baeume/{z}/{x}/{y}.pbf` (Zoom 15 und 16, TMS). Ebene `baeume` (Punkte): `k` Kronendurchmesser in dm (diameter_crown,
+sonst aus height oder circumference geschätzt; fehlt: App nimmt 6 m), `laub`=`n` Nadelbaum, `reihe`=1 aus einer
+Baumreihe (natural=tree_row, alle 9 m, nicht neben einem eingetragenen Baum), `v` 0–2 Kronenton. Zoom 15 ist ausgedünnt.
+metadata: `baeume`, `kacheln`, `z_*`, `json`.
 
 ### merkmale.sqlite (Fassung 2; info `fassung`=2 – vorher ohne)
 Wie bisher (Tabelle `merkmale` mit `typ`, `name`, `breite`, `laenge`, `osm_typ`, `osm_id`, Zellen, `tags` als JSON,

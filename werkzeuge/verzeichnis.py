@@ -40,6 +40,9 @@ ARTEN = {
                "inhalt": "Einspeisung, Feuermelder, Rettungspunkt, Sammelplatz, Zufahrt, Durchfahrt, Tiefgarage, Parkhaus, Einfahrt, PV"},
     "lod2": {"name": "3D-Dächer (LoD2)", "fassung": 2, "inhalt": "Höfe richtig zerlegt", "optional": True,
              "nur": ["berlin", "brandenburg"]},
+    "strassenrand": {"name": "Straßenrand", "fassung": 1,
+                     "inhalt": "Halte- und Parkverbote, Ladezonen je Straßenseite (zeitweise mit Zeiten), Verkehrszeichen, Zoom 16"},
+    "baeume": {"name": "Bäume", "fassung": 1, "inhalt": "Einzelbäume und Baumreihen mit Krone und Laubart, Zoom 15–16"},
     "oepnv": {"name": "Fahrplan"}, "welt": {"name": "Welt-Übersicht"}, "welt-osm": {"name": "Welt-Straßenkarte"},
 }
 
