@@ -670,7 +670,7 @@ class Baustelle(unittest.TestCase):
 
 # ---------- F275 (16.12.2026, neu gefasst): Gabelung – die Fahrbahn läuft durch, zwischen den Ästen öffnet sich eine Nase ----------
 
-GABEL_TRENN = sr.GABEL_TRENN_M
+GABEL_TRENN = sr.GABEL_BAULICH_M
 
 
 class GabelungNase(unittest.TestCase):
@@ -693,14 +693,14 @@ class GabelungNase(unittest.TestCase):
         aus, z = sr.markierungen_bauen(self.fork(), {2})
         self.assertEqual((z["gabeln"], z["gabel_aeste"], z["gabel_baender"], z["faecher"]), (1, 2, 2, 0))
         grosse = [p for p in self.plaetze(aus) if len(p) > 25]
-        self.assertEqual(len(grosse), 2)                    # nur die beiden Anlauf-Bänder der Äste (je 64 Punkte), keine Scheibe/Trichter
+        self.assertEqual(len(grosse), 4)                    # die beiden Anlauf-Bänder der Äste (je 64 Punkte) + die zwei Füllflächen zwischen den Innenkanten, keine Scheibe/Trichter
         runde = [p for p in self.plaetze(aus) if len(p) == 20]
         self.assertEqual(len(runde), 1)                      # der kleine Platzhalter für den Stil (Merkmal b)
         self.assertLess(max(math.hypot(x, y) for x, y in runde[0]), 1.0)
 
     def test_aeste_beginnen_nebeneinander_und_decken_die_breite_der_strasse(self):
         aus, _z = sr.markierungen_bauen(self.fork(), {2})
-        ringe = [p for p in self.plaetze(aus) if len(p) > 25]
+        ringe = [p for p in self.plaetze(aus) if len(p) > 25 and max(abs(y) for _x, y in p) > 5.0]      # die Äste, nicht die Füllflächen
         oben = max(ringe, key=lambda r: max(y for _x, y in r))
         unten = min(ringe, key=lambda r: min(y for _x, y in r))
         # am Knoten: Außenkante bei ±6,5 m (Rand des breiten Bands), Innenkanten berühren sich auf der Mitte
@@ -744,10 +744,12 @@ class GabelungNase(unittest.TestCase):
         aus, _z = sr.markierungen_bauen(self.fork(), {2})
         mitten = self.linien(aus, "mitte-voll") + self.linien(aus, "mitte")
         verlaengerung = [l for l in mitten if min(x for x, _y in l) > -0.5 and max(x for x, _y in l) > 2]
-        self.assertEqual(len(verlaengerung), 1)
-        self.assertAlmostEqual(max(x for x, _y in verlaengerung[0]), 4.0, delta=1.1)      # nur bis die Trennung sichtbar wird
-        for x, y in verlaengerung[0]:
-            self.assertLess(abs(y), 0.3)                    # genau zwischen den Ästen
+        self.assertEqual(len(verlaengerung), 2)             # Doppellinie (Fahrtrichtungstrennung) statt einer Mittellinie
+        ys = sorted(sum(y for _x, y in l) / len(l) for l in verlaengerung)
+        self.assertAlmostEqual(ys[1] - ys[0], 2 * sr.GABEL_DOPPEL_M, delta=0.05)
+        for l in verlaengerung:
+            for _x, y in l:
+                self.assertLess(abs(y), 0.4)                # genau zwischen den Ästen
         leit = self.linien(aus, "leit")
         # Leitlinie der Straße bis zum Knoten (nicht vor ihm abgeschnitten) …
         self.assertTrue(any(max(x for x, _y in l) > -3.0 and max(x for x, _y in l) < 1.0 and all(y > 0 for _x, y in l) for l in leit)

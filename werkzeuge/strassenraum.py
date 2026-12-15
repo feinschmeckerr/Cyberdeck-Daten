@@ -225,6 +225,24 @@ STRICH_HALB_M = 0.15            # halbe Strichbreite der Pfeile (0,3 m)
 PFEIL_RAND_M = 0.5              # so weit bleibt ein Pfeil von den Linien seines Fahrstreifens
 
 
+PFEIL_STAUCH_MIN = 0.55          # so schmal darf ein Pfeil höchstens gestaucht werden, damit er in den Fahrstreifen passt
+
+
+def quer_gestaucht(striche, mitte, u, faktor):
+    """Pfeilteile (lokale Meter) quer zur Fahrtrichtung um `faktor` um die Pfeilachse durch `mitte` stauchen (Länge bleibt)."""
+    ux, uy = u
+    aus = []
+    for strich in striche:
+        neu = []
+        for q in strich:
+            dx, dy = q[0] - mitte[0], q[1] - mitte[1]
+            l_, b_ = dx * ux + dy * uy, dx * uy - dy * ux                   # längs / quer (positiv = rechts der Fahrtrichtung)
+            b_ *= faktor
+            neu.append((mitte[0] + ux * l_ + uy * b_, mitte[1] + uy * l_ - ux * b_))
+        aus.append(neu)
+    return aus
+
+
 def pfeil_versatz(links, rechts, lo, hi):
     """Seitlicher Versatz (m, positiv = rechts der Fahrtrichtung), der einen Pfeil mit der Ausdehnung [links, rechts] (zur
     Pfeilachse) in den erlaubten Bereich [lo, hi] schiebt; passt er nicht hinein, steht er mittig im Bereich."""
@@ -1090,9 +1108,10 @@ GABEL_MAX_M = 60.0           # bis dahin muss die Nase beginnen (die Äste laufe
 GABEL_MIN_M = 6.0            # kürzere Äste: keine Gabelung
 GABEL_SCHRITT_M = 1.0
 GABEL_INSEL_M = 12.0         # liegt eine Insel so nah an der Mittellinie der Gabel, ist es eine Kreuzung mit Querungshilfe, keine Gabel
-GABEL_TRENN_M = 0.8          # Breite des Trennstreifens zwischen den Richtungsfahrbahnen (voll ab GABEL_TRENN_ANLAUF_M)
-GABEL_TRENN_ANLAUF_M = 10.0
-GABEL_TRENN_AUSLAUF_M = 8
+GABEL_BAULICH_M = 2.0        # ab so viel Abstand der Innenkanten ist die Trennung baulich (dunkler Mittelstreifen); darunter Doppellinie auf Fahrbahn
+GABEL_RAD_MIN_M = 25.0       # Radfahrstreifen auf kürzeren Gabelästen werden nicht gezeichnet
+GABEL_SPITZE_M = 10.0        # so lang läuft die Spitze des dunklen Mittelstreifens aus
+GABEL_DOPPEL_M = 0.15        # Abstand jeder Linie der Doppellinie von der Mitte
 _GRUND = []                  # Zähler-Hilfe: Gründe, aus denen gabel_analyse keine Gabelung erkennt (wird in gabel_profile geleert)
 
 
@@ -1115,6 +1134,14 @@ def _ohne_doppelte_xy(xy):
         if not aus or math.hypot(p[0] - aus[-1][0], p[1] - aus[-1][1]) > 1e-6:
             aus.append(p)
     return aus
+
+
+def _profil_glatt(werte, runden=3):
+    """Mittelt jeden Wert mit seinen Nachbarn (Anfang und Ende bleiben): nimmt die Welligkeit aus Profilen, die aus Kurven stammen."""
+    w = list(werte)
+    for _ in range(runden):
+        w = [w[0]] + [(w[i - 1] + 2 * w[i] + w[i + 1]) / 4 for i in range(1, len(w) - 1)] + [w[-1]] if len(w) > 2 else w
+    return w
 
 
 def gabel_analyse(strasse, ast_a, ast_b):
@@ -1199,31 +1226,57 @@ def gabel_analyse(strasse, ast_a, ast_b):
         if unfertig:
             m = [m[k] * (1 - weich(k)) for k in range(n + 1)]
             w = [w[k] + (b_ast - w[k]) * weich(k) for k in range(n + 1)]
-        # Trennstreifen: zwischen getrennt geführten Richtungsfahrbahnen bleibt immer ein sichtbarer Mittelstreifen – spitz am Knoten,
-        # nach GABEL_TRENN_ANLAUF_M voll breit; die Außenkante bleibt, die Innenkante weicht der Mitte aus
-        for k in range(n + 1):
-            innen = halbe_abstaende[k] + m[k] - w[k] / 2
-            soll = GABEL_TRENN_M / 2 * min(1.0, k * GABEL_SCHRITT_M / GABEL_TRENN_ANLAUF_M)
-            # läuft die Gabel am Profilende noch zusammen, klingt die Korrektur ab (keine Stufe zum unveränderten Rest des Wegs)
-            fade = max(0.0, (n - k) / GABEL_TRENN_AUSLAUF_M) if unfertig and k > n - GABEL_TRENN_AUSLAUF_M else 1.0
-            if innen < soll:
-                korr = (soll - innen) * fade
-                m[k] += korr / 2
-                w[k] -= korr
+        m, w = _profil_glatt(m), _profil_glatt(w)
         tab[name] = {"m": m, "w": w}
-    # Mittellinie der Straße bis zur Nase: Mitte zwischen den verschobenen Achsen
-    pfad = []
-    for k in range(min(k_nase, int(GABEL_TRENN_ANLAUF_M * 0.4 / GABEL_SCHRITT_M)) + 1):
+    # Innenkanten der beiden Äste (lokale Meter) und ihre Mitte: wo sie näher als GABEL_BAULICH_M beieinander liegen, bleibt die
+    # Fläche durchgehend Fahrbahn und die Richtungen trennt eine Doppellinie; erst ab GABEL_BAULICH_M öffnet sich ein dunkler
+    # Mittelstreifen, spitz (die Auffüllung schrumpft auf GABEL_SPITZE_M Länge). Die Auffüllung deckt die Lücke zwischen den Innenkanten.
+    def aussen_normale(pfad_, s_, wo, aussen):
+        d_ = richtung_bei(pfad_, s_, wo)
+        if d_ is None:
+            return None
+        nl = (-d_[1], d_[0])
+        return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
+
+    innen_a, innen_b = [], []
+    for k in range(n + 1):
         wo = k * GABEL_SCHRITT_M
-        pa_, pb_ = bei(pa, la, wo)[0], bei(pb, lb, wo)[0]
-        pfad.append(((pa_[0] + pb_[0]) / 2, (pa_[1] + pb_[1]) / 2))
+        ps = []
+        for pfad_, s_, aussen, name in ((pa, la, aussen_a, "a"), (pb, lb, aussen_b, "b")):
+            pk = bei(pfad_, s_, wo)[0]
+            nk = aussen_normale(pfad_, s_, wo, aussen) or aussen
+            d_in = tab[name]["m"][k] - tab[name]["w"][k] / 2
+            ps.append((pk[0] + nk[0] * d_in, pk[1] + nk[1] * d_in))
+        innen_a.append(ps[0])
+        innen_b.append(ps[1])
+    mitte_k = [((x[0] + y[0]) / 2, (x[1] + y[1]) / 2) for x, y in zip(innen_a, innen_b)]
+    lueck = [math.hypot(x[0] - y[0], x[1] - y[1]) for x, y in zip(innen_a, innen_b)]
+    k2 = next((k for k, g_ in enumerate(lueck) if g_ >= GABEL_BAULICH_M), None)
+    k_ende = n if k2 is None else min(n, k2 + int(GABEL_SPITZE_M / GABEL_SCHRITT_M))
+    fuell_a, fuell_b = [], []
+    for k in range(k_ende + 1):
+        g_ = lueck[k]
+        if k2 is None or k <= k2 or g_ < 1e-6:
+            f = 0.0                                              # durchgehend Fahrbahn bis zur Mitte
+        else:
+            fade = max(0.0, 1.0 - (k - k2) / max(1.0, GABEL_SPITZE_M / GABEL_SCHRITT_M))
+            f = 1.0 - min(g_ / 2, 1.0 * fade) / (g_ / 2)         # Anteil der Lücke, der dunkel bleibt
+        fuell_a.append((mitte_k[k], innen_a[k], f))
+        fuell_b.append((mitte_k[k], innen_b[k], f))
+
+    def ring(liste):
+        aussen_ = [(i[0], i[1]) for _m, i, _f in liste]
+        innen_ = [(m_[0] + (i[0] - m_[0]) * f, m_[1] + (i[1] - m_[1]) * f) for m_, i, f in liste]
+        return aussen_ + innen_[::-1]
+    # Mittellinie (Doppellinie) bis zum Beginn der dunklen Trennung
+    pfad = mitte_k[:(k2 if k2 is not None else n) + 1]
     # Einheitsvektoren nach außen: senkrecht zur Achse am Knoten, auf die Außenseite der Gabel
     def normale_aussen(d, aussen):
         nl = (-d[1], d[0])
         return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
     return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M,
-            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "richtung_a": da, "richtung_b": db,
-            "unfertig": unfertig}
+            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "fuell": [ring(fuell_a), ring(fuell_b)],
+            "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
 
 
 def gabel_profile(roh):
@@ -1292,8 +1345,9 @@ def gabel_profile(roh):
             aus[(knoten, nachbar)] = {"anfang": anfang, "vorz": vorz, "m": erg[name]["m"], "w": erg[name]["w"], "s_nase": erg["s_nase"],
                                       "s_ende": erg["s_ende"], "h0": erg["h0"], "knoten": knoten, "bt": zwei[0][4]}
         (lon0, lat0), mx_, my_ = zwei[0][6]
-        art_ = "mitte-voll" if (spuren(zwei[0][2]) or (1, 1))[0] + (spuren(zwei[0][2]) or (1, 1))[1] >= 4 else "mitte"
-        aus[("mitte", knoten)] = ([(lon0 + x / mx_, lat0 + y / my_) for x, y in erg["mitte"]], art_)
+        aus[("mitte", knoten)] = ([[(lon0 + x / mx_, lat0 + y / my_) for x, y in versetzen(erg["mitte"], dv)]
+                                   for dv in (-GABEL_DOPPEL_M, GABEL_DOPPEL_M)] if len(erg["mitte"]) >= 2 else [], "mitte-voll")
+        aus[("fuell", knoten)] = [[(lon0 + x / mx_, lat0 + y / my_) for x, y in ring_] for ring_ in erg["fuell"]]
     aus[("stat", 0)] = stat
     return aus
 
@@ -1470,7 +1524,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
     aus = []
     z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0, "bau": 0, "gabeln": 0,
          "radstreifen": 0, "faecher": 0, "halt_auf_furt": 0, "halt_auf_insel": 0, "halt_gekappt": 0, "pfeil_gesperrt": 0,
-         "gabel_aeste": 0, "gabel_baender": 0, "placement": 0, "placement_ohne_wirkung": 0, "spur_zu_eng": 0, "halt_zu_schmal": 0, "pfeil_zurueck": 0, "spur_unter_insel": 0, "turn_wege": 0, "turn_zahl_abgeleitet": 0, "turn_widerspruch": 0, "pfeil_ohne_passende_zahl": 0}
+         "gabel_aeste": 0, "gabel_baender": 0, "placement": 0, "placement_ohne_wirkung": 0, "spur_zu_eng": 0, "halt_zu_schmal": 0, "pfeil_zurueck": 0, "pfeil_gestaucht": 0, "spur_unter_insel": 0, "turn_wege": 0, "turn_zahl_abgeleitet": 0, "turn_widerspruch": 0, "pfeil_ohne_passende_zahl": 0}
 
     # Punkte: Ampel-Furten, Zebrastreifen, Ampeln und Stoppschilder
     # nur gezeichnete Furten (ohne Angabe der Übergänge: alle Ampel-Übergangspunkte)
@@ -1508,7 +1562,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
     # Gabelungen (F275 neu): die Fahrbahn läuft durch – keine Kreuzung, keine Längslinienlücke am Knoten
     gabel_info = gabel_profile(roh)
     gabel_von = {}                           # Weg-Nummer → Knoten, wenn der Weg ein Gabelast ist (die beiden Äste dürfen sich berühren)
-    gabel_knoten = {k[0] for k in gabel_info if k[0] not in ("mitte", "stat")}
+    gabel_knoten = {k[0] for k in gabel_info if k[0] not in ("mitte", "stat", "fuell")}
     for grund, anzahl in gabel_info.get(("stat", 0), {}).items():
         z["gabel_" + grund] = anzahl
     echt -= gabel_knoten
@@ -1561,6 +1615,12 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
         breite = band_m(t)
         # Radfahrstreifen liegen außen neben dem Autoteil (F274); Seiten in Richtung des Wegs nach dem Wenden bei oneway=-1
         ex = {} if t.get("bau") else rad_seiten(t)
+        if ex and (e0 or e1) and s[-1] < GABEL_RAD_MIN_M:
+            # ein Gabelast, der kürzer ist als ein Radfahrstreifen sinnvoll wäre: der Streifen endet nach wenigen Metern in OSM
+            # (der Folgeweg trägt kein cycleway) – ein kurzer Stummel wäre ein Zeichenfehler, also weglassen (gezählt)
+            z["gabel_rad_kurz"] = z.get("gabel_rad_kurz", 0) + 1
+            breite -= RAD_M * len(ex)
+            ex = {}
         if t.get("oneway") == "-1":
             ex = {("left" if x == "right" else "right"): v for x, v in ex.items()}
         auto_l = -breite / 2 + (RAD_M if "left" in ex else 0.0)
@@ -2208,11 +2268,18 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
                         striche = zeichnen(mitte)
                         quer = [(q[0] - mitte[0]) * uy - (q[1] - mitte[1]) * ux for strich in striche for q in strich]
                         randbreite = 0.0 if flaechig else STRICH_HALB_M
+                        erlaubt = (links_ab - PFEIL_RAND_M) + (rechts_ab - PFEIL_RAND_M)
+                        if quer and max(quer) - min(quer) + 2 * randbreite > erlaubt > 0:
+                            # zu breit für den Fahrstreifen (kombinierter Pfeil): schmaler zeichnen, nicht über die Linien ragen lassen
+                            faktor = max(PFEIL_STAUCH_MIN, (erlaubt - 2 * randbreite) / max(1e-6, max(quer) - min(quer)))
+                            striche = quer_gestaucht(striche, mitte, (ux, uy), faktor)
+                            quer = [(q[0] - mitte[0]) * uy - (q[1] - mitte[1]) * ux for strich in striche for q in strich]
+                            z["pfeil_gestaucht"] += 1
                         versatz = pfeil_versatz(min(quer) - randbreite, max(quer) + randbreite,
                                                 -(links_ab - PFEIL_RAND_M), rechts_ab - PFEIL_RAND_M) if quer else 0.0
                         if versatz:
                             mitte = (mitte[0] + uy * versatz, mitte[1] - ux * versatz)
-                            striche = zeichnen(mitte)
+                            striche = [[(q[0] + uy * versatz, q[1] - ux * versatz) for q in strich] for strich in striche]
                         gesperrt = [global_(strich, bezug) for strich in striche]
                         if any(furt_sperre.drin(lo, la) or sperren.drin(lo, la) for strich in gesperrt for lo, la in _entlang(strich, 1.0)):
                             gesperrt_n += 1                  # F283: keiner auf einer Furt, Insel oder im Kreuzungsfächer
@@ -2255,9 +2322,14 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
             streifen(kante + vz * RAD_M / 2, zusatz)
     # F275 neu: die Mittellinie der Straße läuft zwischen den Ästen bis zur Nase weiter
     for k, v in gabel_info.items():
-        if k[0] == "mitte" and len(v[0]) >= 2:
-            aus.append((v[1], v[0], None))
-            z["mitte"] += 1
+        if k[0] == "mitte":
+            for linie_ in v[0]:                      # Doppellinie: Fahrtrichtungstrennung zwischen den Ästen
+                aus.append((v[1], linie_, None))
+                z["mitte"] += 1
+        elif k[0] == "fuell":
+            for ring_ in v:                          # Fahrbahn zwischen den Innenkanten (durchgehend, bis die bauliche Trennung beginnt)
+                aus.append(("platz", ring_, None))
+                z["gabel_fuellung"] = z.get("gabel_fuellung", 0) + 1
     return aus, z
 
 
