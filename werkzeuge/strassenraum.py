@@ -16,6 +16,9 @@ Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
   inseln       Flächen area:highway=traffic_island und traffic_calming=island (geschlossene Wege, bis 5 000 m²);
       kind  „insel“
   markierungen, strassen   Stufe C, siehe unten (--markierungen, --kurven)
+      bau   1 in markierungen (fahrbahn, platz) und strassen: Baustelle (highway=construction mit construction=<Autostraße>,
+            seit 15.12.2026, F272). Band in der Breite der Straßenart, Linie in der Ebene strassen (kind = die Straßenart),
+            keine Leit-, Rad-, Halte- und Pfeilmarkierungen. Ältere Apps kennen bau nicht und zeichnen eine normale Fahrbahn.
 Weggelassen mit Grund: Gleise in den Übergängen (die Grundkarte hat Tram und Bahn schon vollständig),
 Multipolygon-Relationen (rund 6 % der Inseln), Übergänge in Tunneln und auf Brücken.
 
@@ -184,13 +187,21 @@ def sammeln(pfad):
                         else:
                             roh["inseln_zu_gross"] += 1
                 return
+            # F272 (15.12.2026): Baustellen – highway=construction + construction=<Straßenart> – gelten als Straße dieser Art,
+            # gekennzeichnet mit bau=1 (Band und Linie, aber keine Markierungen)
+            bau = bau_art(t) is not None and t.get("area") != "yes"
+            if bau:
+                hw = bau_art(t)
             if hw in KLASSE_M:
                 if hw == "service" and not any(p.ref in knoten for p in w.nodes):
                     return
                 lage = [(p.ref, (p.lon, p.lat)) for p in w.nodes if p.location.valid()]
                 if len(lage) >= 2:
+                    merk = auswahl(t, _WEG_SCHLUESSEL)
+                    if bau:
+                        merk["highway"], merk["bau"] = hw, 1
                     roh["zufahrten" if hw == "service" else "strassen"].append(
-                        (auswahl(t, _WEG_SCHLUESSEL), [r for r, _ in lage], [o for _, o in lage]))
+                        (merk, [r for r, _ in lage], [o for _, o in lage]))
 
     Leser().apply_file(str(pfad), locations=True, filters=[osmium.filter.KeyFilter(
         "highway", "footway", "area:highway", "traffic_calming")])
@@ -203,6 +214,8 @@ def band_m(tags):
     klasse = KLASSE_M.get(tags.get("highway"))
     if klasse is None:
         return None
+    if tags.get("bau"):               # Baustelle: die Spurangaben gelten erst nach der Bauzeit – Breite der Straßenart
+        return klasse
     sp = spuren(tags)
     return max(klasse, sum(sp) * SPUR_M) if sp else klasse
 
@@ -617,7 +630,7 @@ def markierungen_bauen(roh, geteilt, furten=None):
     knoten = roh["knoten"]
     furten = furten or {}
     aus = []
-    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0}
+    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0, "bau": 0}
 
     # Punkte: Ampel-Furten, Zebrastreifen, Ampeln und Stoppschilder
     # nur gezeichnete Furten (ohne Angabe der Übergänge: alle Ampel-Übergangspunkte)
@@ -637,10 +650,12 @@ def markierungen_bauen(roh, geteilt, furten=None):
 
     # Netz: Grad ohne Zufahrten (Endpunkt 1, mittendrin 2), breiteste Fahrbahn je Knoten, Wegenden
     grad, breit, breit_klasse, enden = {}, {}, {}, {}
+    nur_bau = {}                                     # Knoten → alle Wege dort sind Baustellen?
     for t, refs, _p in roh["strassen"]:
         hw = t["highway"]
         b = band_m(t)
         for i, k in enumerate(refs):
+            nur_bau[k] = nur_bau.get(k, True) and bool(t.get("bau"))
             grad[k] = grad.get(k, 0) + (1 if i in (0, len(refs) - 1) else 2)
             if b > breit.get(k, 0.0):
                 breit[k] = b
@@ -671,7 +686,7 @@ def markierungen_bauen(roh, geteilt, furten=None):
         s = laengen(xy)
         if s[-1] < 3:
             continue
-        sp = spuren(t)
+        sp = None if t.get("bau") else spuren(t)       # Baustelle: keine Markierungen
         vor, rueck = sp if sp else ((1, 0) if einbahn(t) else (1, 1))
         w = {"t": t, "hw": hw, "sp": sp, "vor": vor, "rueck": rueck, "n": vor + rueck, "breite": band_m(t), "xy": xy,
              "bezug": bezug, "refs": refs, "s": s, "g": global_(xy, bezug), "nr": len(wege)}
@@ -819,6 +834,8 @@ def markierungen_bauen(roh, geteilt, furten=None):
         Furt), dann an Ampeln und Stoppschildern mit Richtung und an Ampeln auf Einbahn-Fahrbahnen (zweite Runde; liegt
         dort schon eine, bleibt es bei der an der Furt)."""
         t, breite, rueck = w["t"], w["breite"], w["rueck"]
+        if t.get("bau"):
+            return
         xy, bezug, refs, s, nr = w["xy"], w["bezug"], w["refs"], w["s"], w["nr"]
         ende, spur = s[-1], breite / w["n"]
         pos_echt = [(s[i], r) for i, r in enumerate(refs) if r in echt]
@@ -912,8 +929,9 @@ def markierungen_bauen(roh, geteilt, furten=None):
         ende = s[-1]
         eins = einbahn(t)
         spur = breite / n
-        rad = {seite for seite in ("left", "right") if t.get(f"cycleway:{seite}") == "lane" or t.get("cycleway:both") == "lane"
-               or (t.get("cycleway") == "lane" and (seite == "right" or not eins))}
+        bau = bool(t.get("bau"))
+        rad = set() if bau else {seite for seite in ("left", "right") if t.get(f"cycleway:{seite}") == "lane"
+                                 or t.get("cycleway:both") == "lane" or (t.get("cycleway") == "lane" and (seite == "right" or not eins))}
         pos_echt = [(s[i], r) for i, r in enumerate(refs) if r in echt]
         pos_quer = [(s[i], r) for i, r in enumerate(refs) if r in quer_knoten]
         enden_hier = ((0.0, refs[0]), (ende, refs[-1]))
@@ -927,7 +945,8 @@ def markierungen_bauen(roh, geteilt, furten=None):
                 my_, mx_ = meter_je_grad(lat)
                 ring = [(lon + r_m * math.cos(2 * math.pi * j / 20) / mx_, lat + r_m * math.sin(2 * math.pi * j / 20) / my_)
                         for j in range(20)]
-                aus.append(("platz", ring, (round(breit[ref], 1), breit_klasse[ref])))
+                aus.append(("platz", ring, (round(breit[ref], 1), breit_klasse[ref], 1) if nur_bau.get(ref) else
+                            (round(breit[ref], 1), breit_klasse[ref])))
                 z["plaetze"] += 1
 
         # Band; an reinen Übergängen läuft es auf die Mitte zur Nachbarbreite aus (höchstens 15 m). Der Auslauf ist eine
@@ -944,15 +963,16 @@ def markierungen_bauen(roh, geteilt, furten=None):
         lauf = min(15.0, ende / 3)
         von, bis = (lauf if ziel_a is not None else 0.0), (ende - lauf if ziel_e is not None else ende)
         teil = stueck(xy, s, von, bis)
+        extra = (round(breite, 1), hw, 1) if bau else (round(breite, 1), hw)
         if len(teil) >= 2:
-            aus.append(("fahrbahn", global_(teil, bezug), (round(breite, 1), hw)))
+            aus.append(("fahrbahn", global_(teil, bezug), extra))
         for ziel, a0, a1, am_anfang in ((ziel_a, 0.0, lauf, True), (ziel_e, ende - lauf, ende, False)):
             if ziel is None:
                 continue
             st = stueck(xy, s, a0, a1)
             if len(st) < 2:
                 continue
-            aus.append(("fahrbahn", global_(st, bezug), (round(min(ziel, breite), 1), hw)))
+            aus.append(("fahrbahn", global_(st, bezug), (round(min(ziel, breite), 1), hw) + ((1,) if bau else ())))
             ls = laengen(st)
             links, rechts = versetzen(st, -1.0), versetzen(st, 1.0)
             ring_l, ring_r = [], []
@@ -961,8 +981,9 @@ def markierungen_bauen(roh, geteilt, furten=None):
                 halb = (ziel + (breite - ziel) * anteil) / 2
                 ring_l.append((p[0] + (pl[0] - p[0]) * halb, p[1] + (pl[1] - p[1]) * halb))
                 ring_r.append((p[0] + (pr[0] - p[0]) * halb, p[1] + (pr[1] - p[1]) * halb))
-            aus.append(("platz", global_(ring_l + ring_r[::-1], bezug), (round(max(ziel, breite), 1), hw)))
+            aus.append(("platz", global_(ring_l + ring_r[::-1], bezug), (round(max(ziel, breite), 1), hw) + ((1,) if bau else ())))
         z["fahrbahnen"] += 1
+        z["bau"] += bau
 
         # kurze Wege zwischen zwei Kreuzungen oder Furten liegen in der Kreuzung (Verbindung der Richtungsfahrbahnen,
         # Stück zwischen Furt und Kreuzung): dort keine Linien, Pfeile und Haltelinien
@@ -1153,6 +1174,13 @@ STRASSEN_ARTEN = {"motorway", "motorway_link", "trunk", "trunk_link", "primary",
 GLEIS_ARTEN = {"rail", "light_rail", "subway", "tram", "narrow_gauge", "funicular", "monorail"}
 
 
+def bau_art(tags):
+    """F272: Straßenart einer Baustelle (highway=construction + construction=<Autostraße>), sonst None."""
+    if tags.get("highway") == "construction" and tags.get("construction") in KLASSE_M:
+        return tags.get("construction")
+    return None
+
+
 def strassen_lesen(pfad, geteilt=None):
     """OSM → [(merkmale, [(lon, lat), …])] geglättet, Merkmale wie Shortbread „streets“ (kind, tunnel, bridge, service)."""
     import osmium
@@ -1170,7 +1198,10 @@ def strassen_lesen(pfad, geteilt=None):
         def way(self, w):
             t = w.tags
             hw, rw = t.get("highway"), t.get("railway")
-            if hw in STRASSEN_ARTEN and t.get("area") != "yes":
+            bau = bau_art(t)
+            if bau and t.get("area") != "yes":
+                kind, familie = bau, "strasse"
+            elif hw in STRASSEN_ARTEN and t.get("area") != "yes":
                 kind, familie = hw, "strasse"
             elif rw in GLEIS_ARTEN:
                 kind, familie = rw, "gleis"
@@ -1183,6 +1214,8 @@ def strassen_lesen(pfad, geteilt=None):
             fest = {i for i, (r, _) in enumerate(lage) if r in geteilt or r in punkte_fest}
             neu, _ = glaetten(xy, fest, BOGEN_MAX_M[familie])
             m = {"kind": kind}
+            if bau and familie == "strasse":
+                m["bau"] = 1
             if t.get("tunnel") in ("yes", "building_passage", "culvert") or t.get("covered") == "yes" and familie == "gleis":
                 m["tunnel"] = True
             if t.get("bridge") not in (None, "no"):
@@ -1203,7 +1236,7 @@ def geteilte_knoten(pfad):
 
     class Zaehler(osmium.SimpleHandler):
         def way(self, w):
-            if w.tags.get("highway") in STRASSEN_ARTEN or w.tags.get("railway") in GLEIS_ARTEN:
+            if w.tags.get("highway") in STRASSEN_ARTEN or w.tags.get("railway") in GLEIS_ARTEN or bau_art(w.tags):
                 for k in {n.ref for n in w.nodes}:
                     nutzung[k] = nutzung.get(k, 0) + 1
 
@@ -1376,6 +1409,8 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
         if extra is not None:
             tags["b"] = str(extra[0])
             tags["klasse"] = extra[1]
+            if len(extra) > 2 and extra[2]:
+                tags["bau"] = 1
         if kind == "fahrbahn":
             # Das Band ist bis 26 m breit: Es gehört in jede Kachel, in die seine halbe Breite reicht (mit dem festen
             # Rand von 6 m fehlte es in der Nachbarkachel – das Band war an der Kachelkante abgeschnitten, die Linien
@@ -1438,14 +1473,15 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
     vektor = {"vector_layers": [
         {"id": "uebergaenge", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "syn": "Number"}},
         {"id": "inseln", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String"}},
-        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String"}},
+        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number"}},
         {"id": "strassen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1],
-         "fields": {"kind": "String", "tunnel": "Boolean", "bridge": "Boolean", "service": "String"}}]}
+         "fields": {"kind": "String", "tunnel": "Boolean", "bridge": "Boolean", "service": "String", "bau": "Number"}}]}
     je_art = {a: sum(1 for k, _s, _p in linien if k == a) for a in RANG}
     meta = {"name": "Navoq Straßenraum", "format": "pbf", "minzoom": str(ZOOMS[0]), "maxzoom": str(ZOOMS[-1]),
             "bounds": f"{west:.5f},{sued:.5f},{ost:.5f},{nord:.5f}", "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
             "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "quelle": Path(quelle).name, "fassung": str(FASSUNG),
-            "kennung": "uebergaenge: kind zebra|ampel|markiert, syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel",
+            "kennung": "uebergaenge: kind zebra|ampel|markiert, syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
+                       "markierungen/strassen: bau 1 = Baustelle",
             "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
             "markiert": str(je_art["markiert"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
             "inseln": str(len(flaechen)), "kacheln": str(anzahl), "json": json.dumps(vektor), **{f"z_{k}": str(v) for k, v in zaehler.items()}}

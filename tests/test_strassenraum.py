@@ -5,6 +5,7 @@ Entschlüssler), Schreiben der mbtiles und Prüfung durch pruefen.py. Erfundene 
 """
 
 import gzip
+import json
 import math
 import sqlite3
 import sys
@@ -514,3 +515,95 @@ class BandInDerNachbarkachel(unittest.TestCase):
     def test_frei_stuecke(self):
         self.assertEqual(sr.frei_stuecke(100.0, [(40, 60), (-5, 10), (55, 70)]), [(10, 40), (70, 100.0)])
         self.assertEqual(sr.frei_stuecke(50.0, [(0, 60)]), [])
+
+
+# ---------- F272 (15.12.2026): Baustellen als Straße ----------
+
+class Baustelle(unittest.TestCase):
+    """highway=construction + construction=<Straßenart>: Band und Linie mit bau=1, keine Markierungen."""
+
+    def _osm(self, inhalt):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "probe.osm"
+        p.write_text('<?xml version="1.0"?><osm version="0.6">' + inhalt + "</osm>")
+        return p
+
+    KNOTEN = "".join(f'<node id="{i}" lat="52.5" lon="{13.40 + i * 0.001:.4f}" version="1"/>' for i in range(1, 5))
+
+    def test_sammeln_macht_aus_der_baustelle_eine_strasse_mit_bau(self):
+        wege = ('<way id="1" version="1"><nd ref="1"/><nd ref="2"/><tag k="highway" v="construction"/>'
+                '<tag k="construction" v="primary"/><tag k="lanes" v="4"/></way>'
+                '<way id="2" version="1"><nd ref="2"/><nd ref="3"/><tag k="highway" v="construction"/>'
+                '<tag k="construction" v="footway"/></way>'
+                '<way id="3" version="1"><nd ref="3"/><nd ref="4"/><tag k="highway" v="construction"/></way>'
+                '<way id="4" version="1"><nd ref="1"/><nd ref="4"/><tag k="highway" v="secondary"/></way>')
+        roh_ = sr.sammeln(self._osm(self.KNOTEN + wege))
+        arten = [(t["highway"], t.get("bau")) for t, _r, _p in roh_["strassen"]]
+        self.assertEqual(sorted(arten, key=str), [("primary", 1), ("secondary", None)])      # Fußweg und „nackte“ Baustelle nicht
+
+    def test_baustelle_hat_band_in_der_breite_der_strassenart_aber_keine_markierungen(self):
+        bau = {"highway": "primary", "bau": 1, "lanes": "4", "turn:lanes": "left|through|through|right",
+               "cycleway:both": "lane", "oneway": "yes"}
+        r = roh(strassen=[weg(bau, [(1, -100, 0), (2, 0, 0), (3, 100, 0)])],
+                knoten={2: (0, 0, {"highway": "traffic_signals", "traffic_signals:direction": "forward"})})
+        aus, z = sr.markierungen_bauen(r, set())
+        baender = [(p, e) for k, p, e in aus if k == "fahrbahn"]
+        self.assertTrue(baender)
+        for _p, e in baender:
+            self.assertEqual(e[0], 10.0)                      # Klasse primary, nicht 4 × 3,25 m
+            self.assertEqual(e[2], 1)                         # bau-Kennzeichen
+        for kind in ("leit", "mitte", "mitte-voll", "rad", "halt", "pfeil", "radstreifen"):
+            self.assertFalse([1 for k, _p, _e in aus if k.startswith(kind)], kind)
+        self.assertEqual(z["bau"], 1)
+        self.assertEqual(sr.band_m(bau), 10.0)
+
+    def test_normale_strasse_hat_kein_bau_merkmal(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "4", "oneway": "yes"}, [(1, -100, 0), (2, 100, 0)])])
+        aus, z = sr.markierungen_bauen(r, set())
+        self.assertTrue(all(len(e) == 2 for k, _p, e in aus if k == "fahrbahn"))
+        self.assertEqual(z["bau"], 0)
+
+    def test_querstrasse_mit_baustellenstueck_ist_durchgehend(self):
+        r = roh(strassen=[weg({"highway": "residential"}, [(1, -100, 0), (2, 0, 0)]),
+                          weg({"highway": "residential", "bau": 1}, [(2, 0, 0), (3, 100, 0)])])
+        aus, _z = sr.markierungen_bauen(r, {2})
+        xs = sorted((min(meter(q)[0] for q in p), max(meter(q)[0] for q in p), len(e) > 2) for k, p, e in aus if k == "fahrbahn")
+        self.assertEqual(len(xs), 2)
+        self.assertAlmostEqual(xs[0][0], -100, delta=0.5)
+        self.assertAlmostEqual(xs[0][1], xs[1][0], delta=0.5)         # keine Lücke am Stoß
+        self.assertAlmostEqual(xs[1][1], 100, delta=0.5)
+        self.assertEqual([x[2] for x in xs], [False, True])
+
+    def test_kreuzungsflaeche_ist_nur_dann_baustelle_wenn_alle_wege_baustelle_sind(self):
+        def platz(bau_a, bau_b, bau_c):
+            tags = lambda b: {"highway": "residential", **({"bau": 1} if b else {})}
+            r = roh(strassen=[weg(tags(bau_a), [(1, -80, 0), (2, 0, 0)]), weg(tags(bau_b), [(2, 0, 0), (3, 80, 0)]),
+                              weg(tags(bau_c), [(4, 0, -80), (2, 0, 0)])])
+            aus, _z = sr.markierungen_bauen(r, {2})
+            return [e for k, p, e in aus if k == "platz" and abs(meter(p[0])[0]) < 8 and abs(meter(p[0])[1]) < 8]
+        self.assertTrue(all(len(e) == 3 for e in platz(True, True, True)))
+        self.assertTrue(all(len(e) == 2 for e in platz(True, False, False)))
+
+    def test_kacheln_tragen_bau_und_die_ebenen_kennen_das_feld(self):
+        band = ("fahrbahn", [(LON0, LAT0), (LON0 + 0.0003, LAT0)], (10.0, "primary", 1))
+        normal = ("fahrbahn", [(LON0, LAT0 + 0.0001), (LON0 + 0.0003, LAT0 + 0.0001)], (10.0, "primary"))
+        kacheln = sr.kacheln_bauen([], [], 16, [band, normal])
+        inhalt = entschluesseln(next(iter(kacheln.values())))["markierungen"]
+        self.assertEqual(len(inhalt), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            ziel = Path(tmp) / "strassenraum.mbtiles"
+            meta = sr.schreiben(ziel, [], [], {}, "x.osm.pbf", [band, normal], [({"kind": "primary", "bau": 1}, [(LON0, LAT0), (LON0 + 0.0003, LAT0)])])
+            vektor = json.loads(meta["json"])["vector_layers"]
+            felder_ = {e["id"]: e["fields"] for e in vektor}
+            self.assertIn("bau", felder_["markierungen"])
+            self.assertIn("bau", felder_["strassen"])
+
+    def test_strassen_lesen_fuehrt_die_baustelle_als_linie_mit_bau(self):
+        wege = ('<way id="1" version="1"><nd ref="1"/><nd ref="2"/><nd ref="3"/><tag k="highway" v="construction"/>'
+                '<tag k="construction" v="residential"/></way>'
+                '<way id="2" version="1"><nd ref="3"/><nd ref="4"/><tag k="highway" v="residential"/></way>')
+        pfad = self._osm(self.KNOTEN + wege)
+        linien = sr.strassen_lesen(pfad)
+        arten = sorted(((m["kind"], m.get("bau")) for m, _p in linien), key=str)
+        self.assertEqual(arten, [("residential", 1), ("residential", None)])
+        self.assertEqual(sr.geteilte_knoten(pfad), {3})                # die Baustelle zählt mit: Knoten 3 teilen sich zwei Wege
