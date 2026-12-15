@@ -18,8 +18,8 @@
 #   --fahrplan    zusätzlich den Fahrplan VBB (oepnv)
 #   --lod2        zusätzlich die 3D-Dächer Berlin und Brandenburg (lod2-berlin, lod2-brandenburg; dauert Stunden)
 #   --strassenraum  zusätzlich je Land strassenraum.mbtiles (Zebrastreifen, Ampel-Querungen, Verkehrsinseln; W90 Stufe B;
-#                 Fahrbahn, Markierungen, runde Kurven; Stufe C – werkzeuge/strassenraum.py, ~80 s, ~22 MB für Berlin). Standard aus, bis die Nutzerin freigibt;
-#                 auch mit CYBERDECK_STRASSENRAUM=1. Ältere Apps übergehen die Datei.
+#                 Fahrbahn, Markierungen, runde Kurven; Stufe C – werkzeuge/strassenraum.py, ~80 s, ~22 MB für Berlin). Standard an seit 15.12.2026 (Nutzerin 14.12.: Datenlauf mit
+#                 Markierungen); aus mit CYBERDECK_STRASSENRAUM=0. Ältere Apps übergehen die Datei.
 #   Immer je Land (W12/W58, 14.12.2026; Berlin zusammen ~20 s, ~6 MB): strassenrand.mbtiles (Halte-/Parkverbote je
 #                 Straßenseite, Verkehrszeichen – werkzeuge/strassenrand.py) und baeume.mbtiles (Einzelbäume und
 #                 Baumreihen – werkzeuge/baeume.py). Ältere Apps übergehen beide Dateien.
@@ -48,7 +48,7 @@ VG250=${CYBERDECK_VG250:-https://daten.gdz.bkg.bund.de/produkte/vg/vg250_ebenen_
 PY=${PYTHON:-python3}
 
 LAND_WAHL=""; APP=${CYBERDECK_APP:-}; ZWEIG=""; AUSGABE=${CYBERDECK_AUSGABE:-$HOME/Cyberdeck-Daten-Lauf}
-WELT=0; FAHRPLAN=0; LOD2=0; STRASSENRAUM=${CYBERDECK_STRASSENRAUM:-0}; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
+WELT=0; FAHRPLAN=0; LOD2=0; STRASSENRAUM=${CYBERDECK_STRASSENRAUM:-1}; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
 
 hilfe() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
