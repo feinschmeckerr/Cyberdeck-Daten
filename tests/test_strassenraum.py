@@ -814,3 +814,83 @@ class RadfahrstreifenUndRand(unittest.TestCase):
         self.assertEqual(len(rand), 1)
         lat = rand[0][1][0][1]
         self.assertAlmostEqual((52.5 - lat) * 111320.0, (8.5 + 1.85) / 2 + 0.6, delta=0.05)     # rechts = Süden
+
+
+# ---------- F279 (15.12.2026): Pfeile als gefüllte Flächen, Vorschau hinter einem Schalter ----------
+
+def flaeche(ring):
+    """Fläche eines Rings (Schuhband), unabhängig vom Umlaufsinn."""
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2
+
+
+class PfeilFlaechen(unittest.TestCase):
+    ARTEN = ("through", "left", "right", "through;right", "slight_left", "left;right", "through;left;right")
+
+    def test_alle_arten_geben_geschlossene_ringe_ohne_doppelte_punkte(self):
+        for form in sr.PFEIL_FORMEN:
+            for art in self.ARTEN:
+                ringe = sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), art, form)
+                self.assertTrue(ringe, (form, art))
+                for ring in ringe:
+                    self.assertGreaterEqual(len(ring), 4)
+                    self.assertGreater(flaeche(ring), 0.3, (form, art))
+
+    def test_kein_teil_ragt_ueber_die_pfeillaenge_hinaus(self):
+        for form, m in sr.PFEIL_FORMEN.items():
+            for art in self.ARTEN:
+                for ring in sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), art, form):
+                    self.assertGreaterEqual(min(x for x, _y in ring), -m["laenge"] - 1e-6, (form, art))
+                    self.assertLessEqual(max(x for x, _y in ring), 1e-6, (form, art))
+
+    def test_spitze_liegt_bei_der_vorgabe_und_laenge_stimmt(self):
+        for form, m in sr.PFEIL_FORMEN.items():
+            ring = sr.pfeil_flaechen((10.0, 5.0), (1.0, 0.0), "through", form)[0]
+            self.assertAlmostEqual(max(x for x, _y in ring), 10.0, places=6)
+            self.assertAlmostEqual(min(x for x, _y in ring), 10.0 - m["laenge"], places=6)
+
+    def test_rms_ist_laenger_und_schlanker_als_apple(self):
+        rms, apple = sr.PFEIL_FORMEN["rms"], sr.PFEIL_FORMEN["apple"]
+        self.assertGreater(rms["laenge"], apple["laenge"])
+        self.assertLess(rms["schaft"], apple["schaft"])
+        fl = {f: flaeche(sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), "through", f)[0]) for f in sr.PFEIL_FORMEN}
+        self.assertLess(fl["rms"] / sr.PFEIL_FORMEN["rms"]["laenge"], fl["apple"] / sr.PFEIL_FORMEN["apple"]["laenge"])
+
+    def test_abbiegeast_zeigt_zur_richtigen_seite(self):
+        # u = nach Osten (1, 0): rechts der Fahrtrichtung ist Süden (−y)
+        for form in sr.PFEIL_FORMEN:
+            rechts = sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), "right", form)
+            links = sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), "left", form)
+            self.assertLess(min(y for ring in rechts for _x, y in ring), -0.5)
+            self.assertGreater(max(y for ring in links for _x, y in ring), 0.5)
+
+    def test_ohne_richtung_kein_pfeil(self):
+        self.assertEqual(sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), "none", "rms"), [])
+
+    def test_schalter_standard_bleibt_die_linienform(self):
+        tags = {"highway": "secondary", "lanes": "2", "oneway": "yes", "turn:lanes": "through|right"}
+        r = roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])])
+        aus, _z = sr.markierungen_bauen(r, set())
+        arten = {k for k, _p, _e in aus}
+        self.assertIn("pfeil", arten)
+        self.assertNotIn("pfeil-flaeche", arten)
+        aus, _z = sr.markierungen_bauen(r, set(), None, "rms")
+        arten = {k for k, _p, _e in aus}
+        self.assertIn("pfeil-flaeche", arten)
+        self.assertNotIn("pfeil", arten)
+
+    def test_flaechenpfeile_halten_den_abstand_zur_radlinie(self):
+        tags = {**Radfahrstreifen.TAGS}
+        r = roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])])
+        for form in sr.PFEIL_FORMEN:
+            aus, _z = sr.markierungen_bauen(r, set(), None, form)
+            for k, punkte, _e in aus:
+                if k == "pfeil-flaeche":
+                    for p in punkte:
+                        self.assertLessEqual(abs(meter(p)[1]), 6.625 - 0.5 + 0.01, (form, meter(p)))
+
+    def test_flaechenpfeil_wird_als_polygon_in_die_kachel_geschrieben(self):
+        ring = [(13.4, 52.5), (13.4001, 52.5), (13.4001, 52.5001), (13.4, 52.5001)]
+        kacheln = sr.kacheln_bauen([], [], 16, [("pfeil-flaeche", ring, None)], ())
+        self.assertTrue(kacheln)
+        daten = next(iter(kacheln.values()))
+        self.assertIn(b"pfeil-flaeche", daten if isinstance(daten, bytes) else gzip.decompress(daten))

@@ -3,7 +3,7 @@ Verkehrsinseln als Vektorkacheln aus den OSM-Rohdaten eines Landes – Datei `st
 (neben gebaeude.mbtiles). Die App zeichnet daraus ab Zoom 17 weiße Zebrastreifen quer über die Fahrbahn, Furten
 an Ampeln und helle Inseln, mit --markierungen dazu Fahrbahn, Leit- und Haltelinien und Pfeile, mit --kurven runde Kurven.
 
-    python3 werkzeuge/strassenraum.py [--markierungen] [--kurven] <rohdaten.osm.pbf> <strassenraum.mbtiles>
+    python3 werkzeuge/strassenraum.py [--markierungen] [--kurven] [--pfeilform=linie|rms|apple] <rohdaten.osm.pbf> <strassenraum.mbtiles>
 
 Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
   uebergaenge  Linien quer über die Fahrbahn, von Bord zu Bord – je gequerter Fahrbahn ein Stück, nichts auf Gehweg,
@@ -412,6 +412,7 @@ def lesen(pfad, roh=None):
 #   leit       Leitlinie zwischen Fahrstreifen derselben Richtung (gestrichelt)
 #   mitte      Linie zwischen den Richtungen (gestrichelt; ab 4 Fahrstreifen durchgezogen: „mitte-voll“)
 #   rad        Radfahrstreifen am Rand (durchgezogen): Linie an der Grenze zwischen Autoteil und Radfahrstreifen (F274)
+#   pfeil-flaeche  Pfeile als gefüllte Flächen statt Strichen, nur mit --pfeilform=rms|apple (Vorschau F279, nicht im Standard)
 #   radstreifen  Fläche des Radfahrstreifens (1,85 m breit, neben dem Autoteil; das Band ist um ihn breiter), damit der Stil sie färben kann
 #   halt       Haltelinie vor einer Ampel-Querung bzw. an einer Ampel mit Richtung
 #   pfeil      Richtungspfeile aus turn:lanes vor der Haltelinie (als Linien gezeichnet, keine Symbole nötig)
@@ -610,6 +611,82 @@ def pfeil(spitze, u, art):
     return linien
 
 
+# ---------- F279 (15.12.2026): Pfeile als gefüllte Flächen – Vorschau, Standard bleibt die Linienform ----------
+# Drei Formen (Schalter --pfeilform=linie|rms|apple, Standard linie = die heutigen Strichfiguren):
+#   rms    nach den Richtlinien für Markierungen (RMS, Zeichen 297): schlanker Schaft, gefüllte Spitze, geschwungener
+#          Abbiegeast. Länge 5 m (innerorts; so auch in Herstellerkatalogen, z. B. Ziegler 5000 mm). Die übrigen Maße
+#          (Schaft 0,25 m, Spitze 1,1 m breit und 1,3 m lang, Abbiegewinkel 38°/20°) sind eine SCHÄTZUNG: der Text der RMS
+#          ließ sich nicht abrufen; vor der Übernahme mit dem Maßblatt der RMS (FGSV, Teil 1, Pfeile) abgleichen.
+#   apple  kürzer und kräftiger wie in Apple Karten: Länge 3,4 m, Schaft 0,5 m, Spitze 1,4 m breit und 1,1 m lang (Schätzung
+#          nach dem Bildeindruck, keine Messung).
+# Die Flächen kommen als kind „pfeil-flaeche“ (ein Ring je Teil des Pfeils) in die Ebene markierungen; ein älterer Stil
+# kennt die Art nicht und zeichnet nichts – darum bleibt der Standard bis zur Wahl die Linienform.
+PFEIL_FORMEN = {
+    "rms": {"laenge": 5.0, "schaft": 0.25, "spitze_b": 1.1, "spitze_l": 1.3, "wurzel": 3.0,
+            "ast": {"links": 38.0, "schraeg": 20.0}, "basis": {"links": (1.2, 0.55), "schraeg": (1.4, 0.30)}},
+    "apple": {"laenge": 3.4, "schaft": 0.5, "spitze_b": 1.4, "spitze_l": 1.1, "wurzel": 2.0,
+              "ast": {"links": 40.0, "schraeg": 22.0}, "basis": {"links": (0.9, 0.5), "schraeg": (1.2, 0.3)}},
+}
+
+
+def _bezier(p0, p1, p2, p3, n=12):
+    return [tuple((1 - u) ** 3 * a + 3 * (1 - u) ** 2 * u * b + 3 * (1 - u) * u * u * c + u ** 3 * d
+                  for a, b, c, d in zip(p0, p1, p2, p3)) for u in (j / n for j in range(n + 1))]
+
+
+def _pfeil_ring(pfad, breite, spitze_b, spitze_l):
+    """Pfeil aus einer Mittellinie (f, q) mit Schaftbreite und gefüllter Spitze am Ende → ein Ring (f, q)."""
+    a, b = pfad[-2], pfad[-1]
+    n = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+    d = ((b[0] - a[0]) / n, (b[1] - a[1]) / n)
+    senkrecht = (-d[1], d[0])
+    spitze = (b[0] + d[0] * spitze_l, b[1] + d[1] * spitze_l)
+    seite_a, seite_b = versetzen(pfad, -breite / 2), versetzen(pfad, breite / 2)      # versetzen: positiv = rechts; hier (f, q) mit q nach links
+    ecke_a = (b[0] + senkrecht[0] * spitze_b / 2, b[1] + senkrecht[1] * spitze_b / 2)
+    ecke_b = (b[0] - senkrecht[0] * spitze_b / 2, b[1] - senkrecht[1] * spitze_b / 2)
+    return seite_a + [ecke_a, spitze, ecke_b] + seite_b[::-1]
+
+
+def pfeil_flaechen(spitze, u, art, form):
+    """Richtungspfeil als gefüllte Flächen (lokale Meter): Liste von Ringen. Spitze bei `spitze`, Laufrichtung u, form
+    „rms“ oder „apple“, art wie bei pfeil() (left, through, right, slight_left, through;right …)."""
+    m = PFEIL_FORMEN[form]
+    ux, uy = u
+    rx, ry = uy, -ux                          # rechts der Fahrtrichtung
+
+    def ab(punkte):
+        return [(spitze[0] + ux * f + rx * q, spitze[1] + uy * f + ry * q) for f, q in punkte]
+
+    teile = [t.strip() for t in art.split(";") if t.strip() and t.strip() != "none"]
+    gerade = any(t in ("through", "merge_to_left", "merge_to_right") for t in teile)
+    aeste = [(-1 if "left" in t else 1, t.startswith("slight")) for t in teile
+             if ("left" in t or "right" in t) and not t.startswith("merge")]
+    if not gerade and not aeste:
+        return []
+    laenge, schaft = m["laenge"], m["schaft"]
+    ringe = []
+    if gerade:
+        ringe.append(_pfeil_ring([(-laenge, 0.0), (-m["spitze_l"], 0.0)], schaft, m["spitze_b"], m["spitze_l"]))
+    wurzel = -m["wurzel"]                                     # hier geht der Abbiegeast vom Schaft ab
+    for seite, schraeg in aeste:
+        if gerade:                                            # neben dem Geradeauspfeil: Spitze etwas dahinter und daneben
+            winkel = math.radians(m["ast"]["schraeg"])
+            ende = (-(m["spitze_l"] + 0.9), seite * (m["spitze_b"] / 2 + 0.45))
+        else:
+            winkel = math.radians(m["ast"]["schraeg" if schraeg else "links"])
+            bf, bq = m["basis"]["schraeg" if schraeg else "links"]
+            ende = (-bf, seite * bq)                          # Fuß der Spitze
+        richtung = (math.cos(winkel), seite * math.sin(winkel))
+        ab_f = max(ende[0] - 1.8, -laenge + 0.6) if gerade else wurzel                # Abzweig weit genug hinter dem Fuß der Spitze
+        kurve = _bezier((ab_f, 0.0), (ab_f + 1.0, 0.0), (ende[0] - richtung[0], ende[1] - richtung[1]), ende)
+        # ohne Geradeauspfeil läuft der Schaft in demselben Ring bis zur Wurzel (keine Überlappung zweier Flächen)
+        pfad = [(-laenge, 0.0)] + kurve if not gerade and len(aeste) == 1 else kurve
+        ringe.append(_pfeil_ring(pfad, schaft, m["spitze_b"], m["spitze_l"]))
+    if len(aeste) == 2 and not gerade:                        # links und rechts: der Schaft kommt einmal für beide
+        ringe.insert(0, [(-laenge, -schaft / 2), (wurzel + 0.1, -schaft / 2), (wurzel + 0.1, schaft / 2), (-laenge, schaft / 2)])
+    return [ab(ring) for ring in ringe]
+
+
 def frei_stuecke(ende, sperren):
     """[0, ende] ohne die gesperrten Abschnitte → [(von, bis)]."""
     frei, alt = [], 0.0
@@ -754,7 +831,7 @@ class _Gitter:
         return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
 
 
-def markierungen_bauen(roh, geteilt, furten=None):
+def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
     """Gesammelte Rohdaten → ([(kind, [(lon, lat), …], extra)], zaehler). geteilt: Knoten, an denen nicht geglättet wird
     (wie in der Ebene „strassen“); furten: {Knoten: (kind, Richtung, schief)} aus uebergaenge_bauen."""
     knoten = roh["knoten"]
@@ -1297,15 +1374,19 @@ def markierungen_bauen(roh, geteilt, furten=None):
                         links_ab += RAD_LINIE_M / 2
                     if i == len(arten) - 1 and ("right" if vorwaerts else "left") in ex:
                         rechts_ab += RAD_LINIE_M / 2
-                    striche = pfeil(mitte, (ux, uy), a)
+                    flaechig = pfeilform in PFEIL_FORMEN
+                    zeichnen = (lambda m_: pfeil_flaechen(m_, (ux, uy), a, pfeilform)) if flaechig \
+                        else (lambda m_: pfeil(m_, (ux, uy), a))
+                    striche = zeichnen(mitte)
                     quer = [(q[0] - mitte[0]) * uy - (q[1] - mitte[1]) * ux for strich in striche for q in strich]
-                    versatz = pfeil_versatz(min(quer) - STRICH_HALB_M, max(quer) + STRICH_HALB_M,
+                    randbreite = 0.0 if flaechig else STRICH_HALB_M
+                    versatz = pfeil_versatz(min(quer) - randbreite, max(quer) + randbreite,
                                             -(links_ab - PFEIL_RAND_M), rechts_ab - PFEIL_RAND_M) if quer else 0.0
                     if versatz:
                         mitte = (mitte[0] + uy * versatz, mitte[1] - ux * versatz)
-                        striche = pfeil(mitte, (ux, uy), a)
+                        striche = zeichnen(mitte)
                     for strich in striche:
-                        aus.append(("pfeil", global_(strich, bezug), None))
+                        aus.append(("pfeil-flaeche" if flaechig else "pfeil", global_(strich, bezug), None))
                     z["pfeile"] += 1
         # Radfahrstreifen: Linie an der Grenze zwischen Autoteil und Streifen, dazu der Streifen als Fläche (F274)
         for seite in sorted(ex):
@@ -1316,7 +1397,7 @@ def markierungen_bauen(roh, geteilt, furten=None):
     return aus, z
 
 
-def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None):
+def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform="linie"):
     """OSM → [(kind, [(lon, lat), …], extra)] der Stufe C."""
     if roh is None:
         roh = sammeln(pfad)
@@ -1324,7 +1405,7 @@ def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None):
         geteilt = geteilte_knoten(pfad)
     if furten is None:
         furten = uebergaenge_bauen(roh)[3]
-    return markierungen_bauen(roh, geteilt, furten)
+    return markierungen_bauen(roh, geteilt, furten, pfeilform)
 
 
 # ---------- Runde Kurven (W90, 14.12.2026) ----------
@@ -1374,7 +1455,7 @@ def glaetten(xy, fest, bogen_max=30.0):
     return aus, abbild
 
 
-FLAECHEN = {"platz", "radstreifen"}      # Arten in der Ebene markierungen, die als Fläche (Polygon) kommen
+FLAECHEN = {"platz", "radstreifen", "pfeil-flaeche"}      # Arten in der Ebene markierungen, die als Fläche (Polygon) kommen
 
 STRASSEN_ARTEN = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
                   "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service",
@@ -1716,7 +1797,10 @@ def main():
         zaehler["strassen"] = len(strassen)
         print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
     if "--markierungen" in sys.argv:
-        markierungen, zm = markierungen_bauen(roh, geteilt, furten)
+        form = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pfeilform=")), "linie")
+        if form not in ("linie", *PFEIL_FORMEN):
+            sys.exit(f"--pfeilform={form}: erlaubt sind linie, " + ", ".join(PFEIL_FORMEN))
+        markierungen, zm = markierungen_bauen(roh, geteilt, furten, form)
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
         print(f"  Markierungen (Stufe C): {zm}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen)
