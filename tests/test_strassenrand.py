@@ -165,3 +165,18 @@ class Baeume(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GemeinsameBreite(unittest.TestCase):
+    """A20 (15.12.2026): Der Straßenrand rechnet die Bandbreite mit derselben Funktion wie das Fahrbahnband."""
+
+    def test_band_m_kommt_aus_strassenraum(self):
+        import strassenraum as sr
+        self.assertIs(rd.band_m, sr.band_m)
+        self.assertFalse(hasattr(rd, "SPUR_M"))             # keine eigene Breitenrechnung mehr
+
+    def test_rand_liegt_am_band_mit_radfahrstreifen_auf_beiden_seiten(self):
+        import strassenraum as sr
+        tags = {"highway": "secondary", "lanes": "2", "cycleway:both": "lane"}
+        self.assertEqual(sr.band_m(tags), 8.5 + 2 * sr.RAD_M)
+        self.assertEqual(sr.band_m({**tags, "cycleway:both:lane": "advisory"}), 8.5 + 2 * sr.RAD_M)
