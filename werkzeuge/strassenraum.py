@@ -8,8 +8,9 @@ an Ampeln und helle Inseln, mit --markierungen dazu Fahrbahn, Leit- und Haltelin
 Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
   uebergaenge  Linien quer über die Fahrbahn, von Bord zu Bord – je gequerter Fahrbahn ein Stück, nichts auf Gehweg,
                Mittelinsel und Gleisen (15.12.2026: vorher der ganze Weg footway=crossing von Gehweg zu Gehweg)
-      kind  „zebra“ (crossing:markings=zebra/ladder oder crossing=zebra), „ampel“ (crossing=traffic_signals),
-            „markiert“ (sonstige Markierung: marked, dashes, lines, surface …); unmarkierte Übergänge fehlen
+      kind  „zebra“ (crossing:markings=zebra/ladder, crossing=zebra oder crossing_ref=zebra), „ampel“ (crossing=traffic_signals),
+            „markiert“ (sonstige Markierung: marked, dashes, lines, surface …, auch crossing=uncontrolled ohne Angabe);
+            unmarkierte Übergänge fehlen
       syn   1, wenn die Linie aus einem Punkt (highway=crossing auf der Fahrbahn) errechnet ist: rechtwinklig zur
             Fahrbahn. Ohne syn: aus einem Weg footway=crossing – rechtwinklig, wenn er höchstens 25° davon abweicht,
             sonst in seiner Richtung (schiefe Kreuzung). Länge immer die Breite des Fahrbahnbands (band_m).
@@ -56,11 +57,17 @@ def art(tags):
     markierung = (tags.get("crossing:markings") or "").lower()
     teile = {t.strip() for t in markierung.replace(",", ";").split(";") if t.strip()}
     typ = (tags.get("crossing") or "").lower()
-    if teile & {"zebra", "ladder"} or typ == "zebra":
+    ref = (tags.get("crossing_ref") or "").lower()
+    if teile & {"zebra", "ladder"} or typ == "zebra" or (ref == "zebra" and typ not in ("unmarked", "informal", "no", "traffic_signals")
+                                                          and not teile & {"no", "none"}):
         return "zebra"
     if typ in ("traffic_signals", "light_controlled") or tags.get("crossing:signals") == "yes":
         return "ampel"
     if typ == "marked" or (teile - {"no", "none"} and typ not in ("unmarked", "informal", "no")):
+        return "markiert"
+    # crossing=uncontrolled: nach dem OSM-Wiki ein Übergang ohne Ampel, in Deutschland fast immer mit Markierung (in Berlin
+    # tragen knapp die Hälfte dieser Punkte ausdrücklich Zebra/Streifen); ohne Angabe darum „markiert“, nie „zebra“ (A1, 15.12.2026)
+    if typ == "uncontrolled" and not teile & {"no", "none"}:
         return "markiert"
     return None
 
@@ -137,8 +144,8 @@ def flaeche_qm(ring):
 _WEG_SCHLUESSEL = ("highway", "lanes", "lanes:forward", "lanes:backward", "oneway", "junction", "turn:lanes",
                    "turn:lanes:forward", "turn:lanes:backward", "cycleway", "cycleway:left", "cycleway:right",
                    "cycleway:both", "cycleway:left:lane", "cycleway:right:lane", "cycleway:both:lane", "cycleway:lane", "width", "tunnel", "bridge", "covered", "area", "footway", "crossing",
-                   "crossing:markings", "crossing:signals")
-_KNOTEN_SCHLUESSEL = ("highway", "crossing", "crossing:markings", "crossing:signals", "traffic_signals:direction",
+                   "crossing:markings", "crossing:signals", "crossing_ref")
+_KNOTEN_SCHLUESSEL = ("highway", "crossing", "crossing:markings", "crossing:signals", "crossing_ref", "traffic_signals:direction",
                       "direction")
 
 

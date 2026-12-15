@@ -106,6 +106,27 @@ class Art(unittest.TestCase):
         self.assertEqual(sr.art({"crossing": "marked"}), "markiert")
         self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:markings": "dashes"}), "markiert")
 
+    def test_crossing_ref_zebra_wird_zebra(self):
+        self.assertEqual(sr.art({"highway": "crossing", "crossing_ref": "zebra"}), "zebra")
+        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing_ref": "zebra"}), "zebra")
+        self.assertEqual(sr.art({"crossing": "marked", "crossing_ref": "Zebra"}), "zebra")
+        # ausdrücklich unmarkiert oder mit Ampel: crossing_ref ändert nichts
+        self.assertIsNone(sr.art({"crossing": "unmarked", "crossing_ref": "zebra"}))
+        self.assertEqual(sr.art({"crossing": "traffic_signals", "crossing_ref": "zebra"}), "ampel")
+
+    def test_uncontrolled_ohne_angabe_ist_markiert_nie_zebra(self):
+        self.assertEqual(sr.art({"highway": "crossing", "crossing": "uncontrolled"}), "markiert")
+        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:island": "no"}), "markiert")
+        self.assertIsNone(sr.art({"crossing": "uncontrolled", "crossing:markings": "no"}))
+
+    def test_uncontrolled_ohne_angabe_wird_als_uebergang_gezeichnet(self):
+        tags = {"highway": "residential"}
+        r = roh(strassen=[weg(tags, [(1, -50, 0), (2, 0, 0), (3, 50, 0)])],
+                knoten={2: (0, 0, {"highway": "crossing", "crossing": "uncontrolled"})})
+        linien, _f, z, _furten = sr.uebergaenge_bauen(r)
+        self.assertEqual([k for k, _s, _p in linien], ["markiert"])
+        self.assertEqual(z["knoten"], 1)
+
     def test_unmarkiert_faellt_weg(self):
         self.assertIsNone(sr.art({"crossing": "unmarked", "crossing:markings": "no"}))
         self.assertIsNone(sr.art({"crossing": "informal"}))
