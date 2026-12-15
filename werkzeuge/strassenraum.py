@@ -236,12 +236,20 @@ def pfeil_versatz(links, rechts, lo, hi):
     return 0.0
 
 
+SCHUTZ = ("schutz",)            # Zusatz an rad und radstreifen: Schutzstreifen (gestrichelt, Teil der Fahrbahn, Z. 340)
+
+
 def rad_seiten(tags):
-    """Seiten „left“/„right“ in Richtung des OSM-Wegs mit Radfahrstreifen."""
+    """{Seite: „lane“ | „advisory“} in Richtung des OSM-Wegs: Seiten mit Radfahrstreifen („lane“, durchgezogen, auch
+    exclusive und ohne Angabe) und Schutzstreifen („advisory“, gestrichelt)."""
     eins = einbahn(tags)
-    return {seite for seite in ("left", "right")
-            if tags.get(f"cycleway:{seite}") == "lane" or tags.get("cycleway:both") == "lane"
-            or (tags.get("cycleway") == "lane" and (seite == "right" or not eins))}
+    aus = {}
+    for seite in ("left", "right"):
+        if tags.get(f"cycleway:{seite}") == "lane" or tags.get("cycleway:both") == "lane" \
+                or (tags.get("cycleway") == "lane" and (seite == "right" or not eins)):
+            art_ = tags.get(f"cycleway:{seite}:lane") or tags.get("cycleway:both:lane") or tags.get("cycleway:lane")
+            aus[seite] = "advisory" if art_ == "advisory" else "lane"
+    return aus
 
 
 def band_m(tags):
@@ -418,7 +426,8 @@ def lesen(pfad, roh=None):
 #              Gegenverkehr geht in zwei Richtungsfahrbahnen über, F275) ein geglätteter Trichter statt der runden Fläche
 #   leit       Leitlinie zwischen Fahrstreifen derselben Richtung (gestrichelt)
 #   mitte      Linie zwischen den Richtungen (gestrichelt; ab 4 Fahrstreifen durchgezogen: „mitte-voll“)
-#   rad        Radfahrstreifen am Rand (durchgezogen): Linie an der Grenze zwischen Autoteil und Radfahrstreifen (F274)
+#   rad        Radfahrstreifen am Rand (durchgezogen): Linie an der Grenze zwischen Autoteil und Radfahrstreifen (F274);
+#              schutz=1: Schutzstreifen (cycleway:…:lane=advisory), in echt gestrichelt – der Stil strichelt die Linie (A6)
 #   pfeil-flaeche  Pfeile als gefüllte Flächen statt Strichen, nur mit --pfeilform=rms|apple (Vorschau F279, nicht im Standard)
 #   radstreifen  Fläche des Radfahrstreifens (1,85 m breit, neben dem Autoteil; das Band ist um ihn breiter), damit der Stil sie färben kann
 #   halt       Haltelinie vor einer Ampel-Querung bzw. an einer Ampel mit Richtung
@@ -905,9 +914,9 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
         vor, rueck = sp if sp else ((1, 0) if einbahn(t) else (1, 1))
         breite = band_m(t)
         # Radfahrstreifen liegen außen neben dem Autoteil (F274); Seiten in Richtung des Wegs nach dem Wenden bei oneway=-1
-        ex = set() if t.get("bau") else rad_seiten(t)
+        ex = {} if t.get("bau") else rad_seiten(t)
         if t.get("oneway") == "-1":
-            ex = {"left" if x == "right" else "right" for x in ex}
+            ex = {("left" if x == "right" else "right"): v for x, v in ex.items()}
         auto_l = -breite / 2 + (RAD_M if "left" in ex else 0.0)
         auto_r = breite / 2 - (RAD_M if "right" in ex else 0.0)
         w = {"t": t, "hw": hw, "sp": sp, "vor": vor, "rueck": rueck, "n": vor + rueck, "breite": breite, "xy": xy,
@@ -1289,7 +1298,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
             frei_merker[d] = frei_stuecke(ende, sperren)
             return frei_merker[d]
 
-        def linie(kind, d, gegen=False):
+        def linie(kind, d, gegen=False, extra=None):
             """Längslinie im seitlichen Abstand d über die freien Abschnitte. gegen: Die Linie läuft gegen die
             Wegrichtung – so beginnt die Strichelung zwischen Fahrstreifen der Vorwärtsrichtung an der Haltelinie mit
             einem ganzen Strich, wie auf der Straße (sonst endete sie davor mit einer Lücke von bis zu 6 m)."""
@@ -1311,11 +1320,11 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
                     if len(teil_) < 2:
                         continue
                     for sicht in sichtbare(versetzen(teil_, d), bezug, nr):
-                        aus.append((kind, global_(sicht[::-1] if gegen else sicht, bezug), None))
+                        aus.append((kind, global_(sicht[::-1] if gegen else sicht, bezug), extra))
                         name = kind.split("-")[0]
                         z[name] = z.get(name, 0) + 1
 
-        def streifen(d):
+        def streifen(d, extra=None):
             """Radfahrstreifen als Fläche um die Linie im Abstand d (Breite RAD_M) über die freien Abschnitte, in Stücken von
             höchstens RAD_STUECK_M (jede Fläche liegt in allen Kacheln ihres Umrisses)."""
             for von_, bis_ in frei_fuer(d):
@@ -1328,7 +1337,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
                         continue
                     for sicht in sichtbare(versetzen(teil_, d), bezug, nr):
                         ring = versetzen(sicht, RAD_M / 2) + versetzen(sicht, -RAD_M / 2)[::-1]
-                        aus.append(("radstreifen", global_(ring, bezug), None))
+                        aus.append(("radstreifen", global_(ring, bezug), extra))
                         z["radstreifen"] += 1
 
         if sp:
@@ -1399,8 +1408,9 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
         for seite in sorted(ex):
             vz = 1 if seite == "right" else -1
             kante = auto_r if seite == "right" else auto_l
-            linie("rad", kante + vz * RAD_LINIE_M / 2)
-            streifen(kante + vz * RAD_M / 2)
+            zusatz = SCHUTZ if ex[seite] == "advisory" else None
+            linie("rad", kante + vz * RAD_LINIE_M / 2, extra=zusatz)
+            streifen(kante + vz * RAD_M / 2, zusatz)
     return aus, z
 
 
@@ -1702,7 +1712,9 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
     for kind, punkte, extra in markierungen:
         flaeche = kind in FLAECHEN
         tags = {"kind": kind}
-        if extra is not None:
+        if extra == SCHUTZ:
+            tags["schutz"] = 1
+        elif extra is not None:
             tags["b"] = str(extra[0])
             tags["klasse"] = extra[1]
             if len(extra) > 2 and extra[2]:
@@ -1769,7 +1781,7 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
     vektor = {"vector_layers": [
         {"id": "uebergaenge", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "syn": "Number"}},
         {"id": "inseln", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String"}},
-        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number"}},
+        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number", "schutz": "Number"}},
         {"id": "strassen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1],
          "fields": {"kind": "String", "tunnel": "Boolean", "bridge": "Boolean", "service": "String", "bau": "Number"}}]}
     je_art = {a: sum(1 for k, _s, _p in linien if k == a) for a in RANG}
@@ -1777,7 +1789,7 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
             "bounds": f"{west:.5f},{sued:.5f},{ost:.5f},{nord:.5f}", "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
             "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "quelle": Path(quelle).name, "fassung": str(FASSUNG),
             "kennung": "uebergaenge: kind zebra|ampel|markiert, syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
-                       "markierungen/strassen: bau 1 = Baustelle",
+                       "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen)",
             "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
             "markiert": str(je_art["markiert"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
             "inseln": str(len(flaechen)), "kacheln": str(anzahl), "json": json.dumps(vektor), **{f"z_{k}": str(v) for k, v in zaehler.items()}}

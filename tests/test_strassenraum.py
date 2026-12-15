@@ -915,3 +915,38 @@ class PfeilFlaechen(unittest.TestCase):
         self.assertTrue(kacheln)
         daten = next(iter(kacheln.values()))
         self.assertIn(b"pfeil-flaeche", daten if isinstance(daten, bytes) else gzip.decompress(daten))
+
+
+# ---------- A6 (15.12.2026): Schutzstreifen tragen schutz=1 ----------
+
+class Schutzstreifen(unittest.TestCase):
+    def bauen(self, lane):
+        tags = {**Radfahrstreifen.TAGS, "cycleway:both:lane": lane}
+        return sr.markierungen_bauen(roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])]), set())[0]
+
+    def test_rad_seiten_unterscheidet_radfahrstreifen_und_schutzstreifen(self):
+        self.assertEqual(sr.rad_seiten({"cycleway:both": "lane", "cycleway:both:lane": "advisory"}),
+                         {"left": "advisory", "right": "advisory"})
+        self.assertEqual(sr.rad_seiten({"cycleway:right": "lane", "cycleway:right:lane": "exclusive"}), {"right": "lane"})
+        self.assertEqual(sr.rad_seiten({"cycleway:right": "lane"}), {"right": "lane"})
+        self.assertEqual(sr.rad_seiten({"cycleway:left": "lane", "cycleway:right": "lane", "cycleway:right:lane": "advisory"}),
+                         {"left": "lane", "right": "advisory"})
+        self.assertEqual(sr.rad_seiten({"cycleway": "track"}), {})
+
+    def test_schutzstreifen_liefert_schutz_an_linie_und_flaeche(self):
+        aus = self.bauen("advisory")
+        for kind in ("rad", "radstreifen"):
+            teile = [e for k, _p, e in aus if k == kind]
+            self.assertTrue(teile, kind)
+            self.assertTrue(all(e == sr.SCHUTZ for e in teile), kind)
+
+    def test_radfahrstreifen_traegt_kein_schutz(self):
+        aus = self.bauen("exclusive")
+        self.assertTrue(all(e is None for k, _p, e in aus if k in ("rad", "radstreifen")))
+
+    def test_schutz_kommt_als_merkmal_in_die_kachel(self):
+        ring = [(13.4, 52.5), (13.4001, 52.5), (13.4001, 52.5001), (13.4, 52.5001)]
+        kacheln = sr.kacheln_bauen([], [], 16, [("radstreifen", ring, sr.SCHUTZ), ("rad", ring[:2], None)], ())
+        daten = next(iter(kacheln.values()))
+        self.assertIn(b"schutz", daten)
+        self.assertEqual(daten.count(b"schutz"), 1)          # Schlüssel einmal, nur am Schutzstreifen
