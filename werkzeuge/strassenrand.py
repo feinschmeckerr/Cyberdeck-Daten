@@ -8,7 +8,7 @@ zeitweise) und die Schilder als Symbole; Antippen zeigt Regel und Zeiten.
 
 Ebenen (nur Zoom 16; MapLibre dehnt die Kachel bis Zoom 22, 0,15 m je Einheit):
   rand     Linien parallel zur Straße, um die halbe Fahrbahnbreite (wie das Fahrbahnband der Stufe C: Fahrstreifen ×
-           3,25 m, sonst die Klassenbreite) plus RAND_AUSSEN_M zur Seite versetzt; vor Kreuzungen gekürzt (halbe Breite
+           3,25 m, sonst die Klassenbreite, dazu 1,85 m je Radfahrstreifen) plus RAND_AUSSEN_M zur Seite versetzt; vor Kreuzungen gekürzt (halbe Breite
            der querenden Fahrbahn plus ECKE_M, mindestens RAND_KREUZUNG_MIN_M), in Kurven so geglättet wie die Straßen der
            Stufe C (deckungsgleich)
       kind   „halten“ (no_stopping, Zeichen 283), „parken“ (no_parking, 286), „laden“ (loading_only, Ladezone)
@@ -43,9 +43,8 @@ import sys
 import time
 from pathlib import Path
 
-from strassenraum import (BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, SPUR_M, ebene, global_, glaetten, kachel_xy,
-                          laengen, linie_befehle, lokal, meter_je_grad, spuren, stueck, versetzen, varint, zickzack,
-                          zuschneiden)
+from strassenraum import (BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, band_m, ebene, global_, glaetten, kachel_xy,
+                          laengen, linie_befehle, lokal, meter_je_grad, stueck, versetzen, varint, zickzack, zuschneiden)
 
 FASSUNG = 1
 ZOOM = 16
@@ -206,10 +205,7 @@ def lesen(pfad, geteilt=None):
     z = {"wege": 0, "seiten": 0, "linien": 0, "zu_kurz": 0, "bewohner": 0, "zeitweise": 0, "schilder": 0,
          "stopp": 0, "vorfahrt": 0, "zebra": 0, "versetzt": 0}
 
-    def bandbreite(t):
-        hw = t.get("highway")
-        sp = spuren(t)
-        return max(KLASSE_M[hw], sum(sp) * SPUR_M) if sp else KLASSE_M[hw]
+    bandbreite = band_m                  # dieselbe Breite wie das Fahrbahnband (mit Radfahrstreifen, F274)
 
     class Zaehler(osmium.SimpleHandler):
         def way(self, w):

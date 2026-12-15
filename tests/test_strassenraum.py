@@ -701,3 +701,116 @@ class GabelungTrichter(unittest.TestCase):
         flaeche = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(ring, ring[1:] + ring[:1])) / 2)
         self.assertGreater(flaeche, 40.0)
         self.assertTrue(all(math.isfinite(x) and math.isfinite(y) for x, y in ring))
+
+
+# ---------- F274 (15.12.2026): Radfahrstreifen machen das Band breiter, Fahrstreifen und Pfeile nur im Autoteil ----------
+
+class Radfahrstreifen(unittest.TestCase):
+    """Zweibahnige Straße nach Osten, 4 Fahrstreifen (13 m) plus je ein Radfahrstreifen: Band 13 + 2 × 1,85 = 16,7 m."""
+
+    TAGS = {"highway": "secondary", "lanes": "4", "lanes:forward": "2", "lanes:backward": "2", "cycleway:both": "lane",
+            "cycleway:both:lane": "exclusive", "turn:lanes:forward": "through|right", "turn:lanes:backward": "through|right"}
+
+    def bauen(self, **zusatz):
+        tags = {**self.TAGS, **zusatz}
+        tags = {k: v for k, v in tags.items() if v is not None}
+        return sr.markierungen_bauen(roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])]), set())
+
+    def linien(self, aus, kind):
+        return [[meter(p) for p in punkte] for k, punkte, _e in aus if k == kind]
+
+    def test_band_ist_um_den_radfahrstreifen_breiter(self):
+        aus, _z = self.bauen()
+        self.assertEqual({e[0] for k, _p, e in aus if k == "fahrbahn"}, {16.7})
+        self.assertEqual(sr.band_m(self.TAGS), 16.7)
+        self.assertEqual(sr.band_m({**self.TAGS, "cycleway:both": None}), 13.0)
+        self.assertEqual(sr.band_m({**self.TAGS, "cycleway:both": "no", "cycleway:right": "lane"}), 14.85)
+
+    def test_fahrstreifen_verteilen_sich_nur_ueber_den_autoteil(self):
+        aus, _z = self.bauen()
+        mitte = {round(y, 2) for l in self.linien(aus, "mitte-voll") for _x, y in l}
+        leit = {round(abs(y), 2) for l in self.linien(aus, "leit") for _x, y in l}
+        self.assertEqual(mitte, {0.0})                                      # Mitte des Autoteils = Mitte des Bands
+        self.assertEqual(leit, {3.25})                                      # nicht 4,175 (= 16,7 / 4)
+
+    def test_radlinie_liegt_an_der_grenze_zwischen_autoteil_und_streifen(self):
+        aus, _z = self.bauen()
+        ys = {round(y, 3) for l in self.linien(aus, "rad") for _x, y in l}
+        self.assertEqual(ys, {-6.625, 6.625})                              # Kante des Autoteils (6,5 m) plus halbe Linienbreite
+
+    def test_radstreifen_ist_eine_flaeche_zwischen_autoteil_und_bandrand(self):
+        aus, z = self.bauen()
+        flaechen = self.linien(aus, "radstreifen")
+        self.assertGreaterEqual(len(flaechen), 2)
+        self.assertEqual(z["radstreifen"], len(flaechen))
+        for ring in flaechen:
+            ys = [abs(y) for _x, y in ring]
+            self.assertAlmostEqual(min(ys), 6.5, delta=0.01)
+            self.assertAlmostEqual(max(ys), 8.35, delta=0.01)
+            self.assertLessEqual(max(x for x, _y in ring) - min(x for x, _y in ring), sr.RAD_STUECK_M + 0.5)
+        self.assertTrue(any(y > 0 for ring in flaechen for _x, y in ring) and any(y < 0 for ring in flaechen for _x, y in ring))
+
+    def test_aeusserer_pfeil_liegt_mindestens_einen_halben_meter_innerhalb_der_radlinie(self):
+        aus, z = self.bauen()
+        pfeile = self.linien(aus, "pfeil")
+        self.assertEqual(z["pfeile"], 4)
+        for strich in pfeile:
+            for _x, y in strich:
+                self.assertLessEqual(abs(y), 6.625 - 0.5 - 1e-6, y)         # Radlinie bei ±6,625 m
+                for linie_y in (3.25, -3.25, 0.0):                          # und 0,5 m weg von den übrigen Linien
+                    self.assertGreaterEqual(abs(y - linie_y), 0.5 - 1e-6, (y, linie_y))
+
+    def test_pfeile_sind_ohne_radstreifen_unveraendert_mittig_im_streifen(self):
+        aus, _z = self.bauen(**{"cycleway:both": None, "cycleway:both:lane": None})
+        ys = sorted(round(y, 2) for l in self.linien(aus, "pfeil") for _x, y in l)
+        self.assertLess(ys[0], -4.5)                                        # Abbiegeast im äußeren Streifen (Mitte bei −4,875)
+        self.assertEqual(sr.band_m({**self.TAGS, "cycleway:both": None}), 13.0)
+
+    def test_auch_ein_schutzstreifen_liegt_neben_den_fahrstreifen(self):
+        # OSM zählt Radstreifen nicht zu lanes (auch advisory nicht): das Band wird ebenso breiter
+        aus, z = self.bauen(**{"cycleway:both:lane": "advisory"})
+        self.assertEqual({e[0] for k, _p, e in aus if k == "fahrbahn"}, {16.7})
+        self.assertGreater(z["radstreifen"], 0)
+
+    def test_einseitiger_radfahrstreifen_verschiebt_den_autoteil(self):
+        aus, _z = self.bauen(**{"cycleway:both": None, "cycleway:both:lane": None, "cycleway:right": "lane"})
+        self.assertEqual({e[0] for k, _p, e in aus if k == "fahrbahn"}, {14.85})
+        mitte = [y for l in self.linien(aus, "mitte-voll") for _x, y in l]
+        for y in mitte:                                                     # Autoteil y −5,575 … 7,425 (Süden ist rechts: +y = links)
+            self.assertAlmostEqual(y, 0.925, delta=0.01)
+
+    def test_gewendeter_weg_vertauscht_die_seiten(self):
+        # oneway=-1: der Weg wird intern gewendet; cycleway:right meint die rechte Seite des Wegs in seiner gezeichneten
+        # Richtung (nach Osten: Süden) – nicht die rechte Seite des Verkehrs
+        r = roh(strassen=[weg({"highway": "secondary", "lanes": "2", "oneway": "-1", "cycleway:right": "lane"},
+                              [(1, -100, 0), (2, 100, 0)])])
+        aus, _z = sr.markierungen_bauen(r, set())
+        ys = {round(meter(p)[1], 2) for k, punkte, _e in aus if k == "rad" for p in punkte}
+        self.assertEqual(len(ys), 1)
+        self.assertLess(next(iter(ys)), 0)                                 # Süden
+
+    def test_haltelinie_endet_am_autoteil(self):
+        r = roh(strassen=[weg(self.TAGS, [(1, -150, 0), (2, 0, 0), (3, 15, 0)]), weg(dict(self.TAGS), [(3, 15, 0), (4, 150, 0)])],
+                querungen=[weg({"footway": "crossing"}, [(10, 0, -15), (2, 0, 0), (11, 0, 15)])],
+                knoten={2: (0, 0, AMPEL)})
+        _l, _f, _z, furten = sr.uebergaenge_bauen(r)
+        aus, _z = sr.markierungen_bauen(r, {3}, furten)
+        halt = self.linien(aus, "halt")
+        self.assertTrue(halt)
+        for (ax, ay), (bx, by) in halt:
+            self.assertLessEqual(max(abs(ay), abs(by)), 6.5 + 0.01)       # nicht über den Radfahrstreifen (bis 8,35 m)
+
+
+class RadfahrstreifenUndRand(unittest.TestCase):
+    def test_rand_liegt_am_breiteren_band(self):
+        d = tempfile.mkdtemp()
+        p = Path(d) / "probe.osm"
+        p.write_text('<?xml version="1.0"?><osm version="0.6"><node id="1" lat="52.5" lon="13.4" version="1"/>'
+                     '<node id="2" lat="52.5" lon="13.402" version="1"/><way id="1" version="1"><nd ref="1"/><nd ref="2"/>'
+                     '<tag k="highway" v="secondary"/><tag k="lanes" v="2"/><tag k="oneway" v="yes"/>'
+                     '<tag k="cycleway:right" v="lane"/><tag k="parking:right:restriction" v="no_stopping"/></way></osm>')
+        import strassenrand as rd
+        rand, _punkte, _z = rd.lesen(p)
+        self.assertEqual(len(rand), 1)
+        lat = rand[0][1][0][1]
+        self.assertAlmostEqual((52.5 - lat) * 111320.0, (8.5 + 1.85) / 2 + 0.6, delta=0.05)     # rechts = Süden
