@@ -607,3 +607,97 @@ class Baustelle(unittest.TestCase):
         arten = sorted(((m["kind"], m.get("bau")) for m, _p in linien), key=str)
         self.assertEqual(arten, [("residential", 1), ("residential", None)])
         self.assertEqual(sr.geteilte_knoten(pfad), {3})                # die Baustelle zählt mit: Knoten 3 teilen sich zwei Wege
+
+
+# ---------- F275 (15.12.2026): Gabelung – Trichter statt runder Kreuzungsfläche ----------
+
+class GabelungTrichter(unittest.TestCase):
+    """Eine Straße mit Gegenverkehr (4 Fahrstreifen, 13 m) teilt sich bei x = 0 in zwei Richtungsfahrbahnen (je 10 m)."""
+
+    T = {"highway": "primary", "lanes": "4"}
+    A = {"highway": "primary", "lanes": "2", "oneway": "yes"}
+
+    def fork(self, a_ziel=(120, 20), b_ziel=(120, -20), t_punkte=((-100, 0), (0, 0)), mitte=(0, 0)):
+        t_pfad = [(1, *t_punkte[0]), (2, *mitte)] if len(t_punkte) == 2 else [(1, *t_punkte[0]), (3, *t_punkte[1]), (2, *mitte)]
+        return roh(strassen=[weg(self.T, t_pfad), weg(self.A, [(2, *mitte), (4, *a_ziel)]), weg(dict(self.A), [(5, *b_ziel), (2, *mitte)])])
+
+    def plaetze(self, aus):
+        return [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "platz"]
+
+    def test_gabelung_wird_ein_trichter_statt_einer_runden_flaeche(self):
+        aus, z = sr.markierungen_bauen(self.fork(), {2})
+        self.assertEqual(z["gabeln"], 1)
+        plaetze = self.plaetze(aus)
+        self.assertEqual(len(plaetze), 1)
+        ring = plaetze[0]
+        self.assertGreater(len(ring), 25)                                    # kein 20-Eck
+        # beginnt an den Rändern des breiten Bands am Knoten (±6,5 m quer zur Straße)
+        self.assertTrue(any(abs(x) < 0.1 and abs(abs(y) - 6.5) < 0.1 for x, y in ring))
+        # reicht bis zu den Außenkanten der Äste (Achsen ±20/120 · x, Band 10 m → 5 m / cos)
+        aussen_y = max(y for _x, y in ring)
+        x_aussen = max(ring, key=lambda p: p[1])[0]
+        self.assertAlmostEqual(aussen_y, x_aussen * 20 / 120 + 5 * math.hypot(1, 20 / 120), delta=0.3)
+
+    def test_aussenkante_waechst_glatt_ohne_knick_und_ueber_den_ast_hinaus(self):
+        aus, _z = sr.markierungen_bauen(self.fork(), {2})
+        ring = self.plaetze(aus)[0]
+        links = [p for p in ring if p[1] > 3.0]
+        links.sort(key=lambda p: p[0])
+        ys = [p[1] for p in links]
+        for y1, y2 in zip(ys, ys[1:]):                                        # wächst vom Knoten zum Ast (höchstens 15 cm Taille)
+            self.assertGreaterEqual(y2, y1 - 0.15)
+        self.assertGreater(ys[-1], ys[0] + 3.0)
+        # kein Knick: Richtungsänderung zwischen aufeinanderfolgenden Strecken höchstens 20°
+        for a, b, c in zip(links, links[1:], links[2:]):
+            self.assertLess(sr.knick(a, b, c), 20.0)
+        # und die Kante liegt nirgends weiter draußen als die Verbindung vom Rand des breiten Bands zur Außenkante des Asts
+        x_end, y_end = links[-1]
+        for x, y in links:
+            self.assertLessEqual(y, 6.5 + (y_end - 6.5) * (x / x_end) + 1.5)
+
+    def test_echte_kreuzungen_bleiben_rund(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
+                          weg({"highway": "primary", "lanes": "4"}, [(2, 0, 0), (3, 100, 0)]),
+                          weg({"highway": "residential"}, [(2, 0, 0), (4, 0, 80)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["gabeln"], 0)
+        self.assertEqual([len(p) for p in self.plaetze(aus)], [20])
+
+    def test_einmuendung_zweier_einbahnstrassen_ohne_gegenverkehr_ist_keine_gabelung(self):
+        # beide Äste laufen vom Knoten weg (keine Richtungsfahrbahnen eines Paars) → Kreuzung wie bisher
+        r = roh(strassen=[weg(self.T, [(1, -100, 0), (2, 0, 0)]), weg(self.A, [(2, 0, 0), (4, 120, 20)]),
+                          weg(dict(self.A), [(2, 0, 0), (5, 120, -20)])])
+        _aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["gabeln"], 0)
+
+    def test_ein_kreisverkehr_ist_keine_gabelung(self):
+        # Zufahrt trifft auf einen Kreis: die beiden Ringwege laufen in entgegengesetzte Richtungen vom Knoten weg
+        ring_a = {"highway": "primary", "oneway": "yes", "junction": "roundabout"}
+        r = roh(strassen=[weg(self.T, [(1, -100, 0), (2, 0, 0)]),
+                          weg(ring_a, [(2, 0, 0), (4, 12, 12), (6, 0, 24)]),
+                          weg(dict(ring_a), [(7, 0, -24), (8, 12, -12), (2, 0, 0)])])
+        _aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["gabeln"], 0)
+
+    def test_gabel_trichter_verlangt_enge_aeste_gegenueber_der_strasse(self):
+        strasse = ([(0.0, 0.0), (-50.0, 0.0)], 13.0)
+        eng = sr.gabel_trichter(strasse, ([(0.0, 0.0), (60.0, 8.0)], 10.0), ([(0.0, 0.0), (60.0, -8.0)], 10.0))
+        self.assertIsNotNone(eng)
+        weit = sr.gabel_trichter(strasse, ([(0.0, 0.0), (30.0, 60.0)], 10.0), ([(0.0, 0.0), (30.0, -60.0)], 10.0))
+        self.assertIsNone(weit)                                               # über 65°
+        seitlich = sr.gabel_trichter(([(0.0, 0.0), (0.0, 50.0)], 13.0), ([(0.0, 0.0), (60.0, 8.0)], 10.0),
+                                     ([(0.0, 0.0), (60.0, -8.0)], 10.0))
+        self.assertIsNone(seitlich)                                           # Straße liegt nicht gegenüber
+        kurz = sr.gabel_trichter(strasse, ([(0.0, 0.0), (4.0, 1.0)], 10.0), ([(0.0, 0.0), (4.0, -1.0)], 10.0))
+        self.assertIsNone(kurz)
+
+    def test_gabelung_in_der_kurve_gibt_einen_gueltigen_trichter(self):
+        # Straße und Äste biegen sanft ab (Bogen aus mehreren Punkten)
+        t = [(-60.0, -35.0), (-40.0, -15.0), (-20.0, -5.0), (0.0, 0.0)]
+        a = [(0.0, 0.0), (20.0, 4.0), (40.0, 14.0), (60.0, 30.0)]
+        b = [(0.0, 0.0), (20.0, -3.0), (40.0, -8.0), (60.0, -15.0)]
+        ring = sr.gabel_trichter((t[::-1], 13.0), (a, 10.0), (b, 10.0))
+        self.assertIsNotNone(ring)
+        flaeche = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(ring, ring[1:] + ring[:1])) / 2)
+        self.assertGreater(flaeche, 40.0)
+        self.assertTrue(all(math.isfinite(x) and math.isfinite(y) for x, y in ring))

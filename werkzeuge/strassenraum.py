@@ -377,7 +377,8 @@ def lesen(pfad, roh=None):
 # ---------- Stufe C: Fahrbahnmarkierungen ----------
 # Aus den Spurangaben der Straßen (lanes, lanes:forward/backward, turn:lanes, cycleway=lane) und den Ampeln:
 #   fahrbahn   die Fahrbahn in echter Breite (Fahrstreifen × 3,25 m, mindestens die Klassenbreite des Stils), Feld „b“ (m)
-#   platz      Flächen: runde Kreuzungsfläche und der Auslauf, wo die Fahrbahn breiter oder schmaler wird
+#   platz      Flächen: runde Kreuzungsfläche und der Auslauf, wo die Fahrbahn breiter oder schmaler wird; an Gabelungen (eine Straße mit
+#              Gegenverkehr geht in zwei Richtungsfahrbahnen über, F275) ein geglätteter Trichter statt der runden Fläche
 #   leit       Leitlinie zwischen Fahrstreifen derselben Richtung (gestrichelt)
 #   mitte      Linie zwischen den Richtungen (gestrichelt; ab 4 Fahrstreifen durchgezogen: „mitte-voll“)
 #   rad        Radfahrstreifen am Rand (durchgezogen)
@@ -606,6 +607,104 @@ def haltelinie(mitte, u, von, bis, furt=None):
     return [(mitte[0] + rx * von, mitte[1] + ry * von), (mitte[0] + rx * bis, mitte[1] + ry * bis)]
 
 
+# ---------- F275 (15.12.2026): Gabelung – ein breites Band geht in zwei Richtungsfahrbahnen über ----------
+# Wo eine Straße mit Gegenverkehr in zwei Einbahn-Äste (Richtungsfahrbahnen) übergeht oder aus ihnen wieder zusammenläuft,
+# gilt der Knoten mit drei Wegenden als Kreuzung und bekam eine runde Fläche auf einer stumpfen Kante, daneben die
+# schmaleren Äste – „klobig“. Hier läuft stattdessen ein geglätteter Trichter vom breiten Band zu den Außenkanten der Äste.
+GABEL_WINKEL = 65.0          # so weit dürfen die beiden Äste auseinanderlaufen (Grad; Kreisverkehre liegen darüber)
+GABEL_GEGENUEBER = 55.0      # so weit darf die Straße von der genauen Gegenrichtung der Äste abweichen (Grad)
+GABEL_MAX_M = 40.0           # der Trichter reicht höchstens so weit (bis die Bänder der Äste sich trennen)
+GABEL_MIN_M = 6.0            # kürzere Äste: kein Trichter
+
+
+def _unit(v):
+    n = math.hypot(*v)
+    return (v[0] / n, v[1] / n) if n > 1e-9 else None
+
+
+def _ohne_doppelte_xy(xy):
+    aus = []
+    for p in xy:
+        if not aus or math.hypot(p[0] - aus[-1][0], p[1] - aus[-1][1]) > 1e-6:
+            aus.append(p)
+    return aus
+
+
+def gabel_trichter(strasse, ast_a, ast_b):
+    """Trichter (Ring in lokalen Metern, Knoten bei (0, 0)) zwischen einer Straße mit Gegenverkehr und ihren zwei
+    Richtungsfahrbahnen. Jeder Arm: (Linie vom Knoten weg [(x, y), …], Bandbreite). None, wenn es keine Gabelung ist:
+    die Äste müssen weniger als GABEL_WINKEL auseinanderlaufen und die Straße ihnen (bis auf GABEL_GEGENUEBER) gegenüberliegen."""
+    (pt, bt), (pa, ba), (pb, bb) = strasse, ast_a, ast_b
+    pa, pb, pt = _ohne_doppelte_xy(pa), _ohne_doppelte_xy(pb), _ohne_doppelte_xy(pt)
+    la, lb, lt = laengen(pa), laengen(pb), laengen(pt)
+    if len(pa) < 2 or len(pb) < 2 or len(pt) < 2 or min(la[-1], lb[-1]) < GABEL_MIN_M or lt[-1] < 1.0:
+        return None
+
+    def bei(pfad, s, wo):
+        return punkt_bei(pfad, s, min(max(wo, 0.0), s[-1] - 1e-7))
+
+    def richtung_bei(pfad, s, wo, halb=1.5):
+        a, b = bei(pfad, s, wo - halb), bei(pfad, s, wo + halb)
+        return _unit((b[0][0] - a[0][0], b[0][1] - a[0][1])) if a and b else None
+
+    da, db = richtung_bei(pa, la, 4.0, 4.0), richtung_bei(pb, lb, 4.0, 4.0)       # Sehne über die ersten 8 m
+    d_t = richtung_bei(pt, lt, 0.0, 6.0)
+    if da is None or db is None or d_t is None:
+        return None
+    if math.degrees(math.acos(max(-1.0, min(1.0, da[0] * db[0] + da[1] * db[1])))) >= GABEL_WINKEL:
+        return None
+    mitte = _unit((da[0] + db[0], da[1] + db[1]))
+    if mitte is None or d_t[0] * mitte[0] + d_t[1] * mitte[1] > -math.cos(math.radians(GABEL_GEGENUEBER)):
+        return None
+    # Stelle, an der sich die Bänder der Äste trennen (Achsabstand ≥ halbe Breitensumme), höchstens GABEL_MAX_M
+    grenze = min(GABEL_MAX_M, la[-1], lb[-1])
+    ziel = (ba + bb) / 2
+    s_trenn, wo = grenze, 2.0
+    while wo <= grenze:
+        x, y = bei(pa, la, wo)[0], bei(pb, lb, wo)[0]
+        if math.hypot(x[0] - y[0], x[1] - y[1]) >= ziel:
+            s_trenn = wo
+            break
+        wo += 1.0
+    ka, kb = bei(pa, la, s_trenn), bei(pb, lb, s_trenn)
+    ta, tb = richtung_bei(pa, la, s_trenn), richtung_bei(pb, lb, s_trenn)
+    if ka is None or kb is None or ta is None or tb is None:
+        return None
+    # links/rechts in Fahrtrichtung der Straße in die Äste hinein (mitte)
+    links = (-mitte[1], mitte[0])
+    if (ka[0][0] - kb[0][0]) * links[0] + (ka[0][1] - kb[0][1]) * links[1] < 0:
+        ast_l, ast_r = (pb, lb, bb), (pa, la, ba)
+    else:
+        ast_l, ast_r = (pa, la, ba), (pb, lb, bb)
+    # Rand der Straße am Knoten: quer zu ihrer letzten Strecke (so endet ihr Band)
+    quer = (-d_t[1], d_t[0])
+    if quer[0] * links[0] + quer[1] * links[1] < 0:
+        quer = (-quer[0], -quer[1])
+    weiter = (-d_t[0], -d_t[1])                                     # die Straße läuft in die Gabel hinein weiter
+
+    def aussen(ast, seite, wo):
+        """Außenkante des Asts bei Länge wo (seite +1 links, −1 rechts)."""
+        pfad, ls, b = ast
+        pkt, t = bei(pfad, ls, wo), richtung_bei(pfad, ls, wo)
+        return (pkt[0][0] - seite * t[1] * b / 2, pkt[0][1] + seite * t[0] * b / 2), pkt[0], t
+
+    n = max(3, int(math.ceil(s_trenn / 1.5)))
+    kante_l, kante_r, innen = [], [], None
+    for j in range(n + 1):
+        wo = s_trenn * j / n
+        u = j / n
+        w = u * u * (3 - 2 * u)                                    # sanfter Übergang: Tangente der Straße → Tangente der Äste
+        for seite, ast, vorn, ziel in ((1, ast_l, (quer[0] * bt / 2, quer[1] * bt / 2), kante_l),
+                                       (-1, ast_r, (-quer[0] * bt / 2, -quer[1] * bt / 2), kante_r)):
+            e_ast, _p, _t = aussen(ast, seite, wo)
+            e_str = (vorn[0] + weiter[0] * wo, vorn[1] + weiter[1] * wo)
+            ziel.append(((1 - w) * e_str[0] + w * e_ast[0], (1 - w) * e_str[1] + w * e_ast[1]))
+    # Innenpunkt: wo sich die inneren Kanten der Äste bei s_trenn berühren
+    (el, pl_, tl_), (er, pr_, tr_) = aussen(ast_l, -1, s_trenn), aussen(ast_r, 1, s_trenn)
+    innen = ((el[0] + er[0]) / 2, (el[1] + er[1]) / 2)
+    return kante_l + [innen] + kante_r[::-1]
+
+
 class _Gitter:
     """Wegstücke aller Fahrbahnen nach Zellen (etwa 55 m): „liegt dieser Punkt im Band einer anderen Fahrbahn?“"""
     ZB, ZL, RAND_B, RAND_L = 0.0005, 0.0008, 0.00015, 0.00024
@@ -630,7 +729,7 @@ def markierungen_bauen(roh, geteilt, furten=None):
     knoten = roh["knoten"]
     furten = furten or {}
     aus = []
-    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0, "bau": 0}
+    z = {"fahrbahnen": 0, "leit": 0, "mitte": 0, "rad": 0, "halt": 0, "pfeile": 0, "plaetze": 0, "verdeckt": 0, "bau": 0, "gabeln": 0}
 
     # Punkte: Ampel-Furten, Zebrastreifen, Ampeln und Stoppschilder
     # nur gezeichnete Furten (ohne Angabe der Übergänge: alle Ampel-Übergangspunkte)
@@ -695,6 +794,34 @@ def markierungen_bauen(roh, geteilt, furten=None):
             if r is not None:
                 an_knoten.setdefault(r, set()).add(w["nr"])
         wege.append(w)
+    gabeln = {}                  # Knoten → Trichter (Ring in Längen-/Breitengrad) statt runder Kreuzungsfläche (F275)
+    for ref, nummern in an_knoten.items():
+        if ref not in echt or grad.get(ref) != 3 or len(nummern) != 3:
+            continue
+        arme_ = []                                   # (Weg, Linie vom Knoten weg in Metern, Bandbreite, fließt vom Knoten weg?)
+        for nr in nummern:
+            w = wege[nr]
+            if w["refs"][0] == ref:
+                pfad, weg_ = w["g"], True
+            elif w["refs"][-1] == ref:
+                pfad, weg_ = w["g"][::-1], False
+            else:
+                break
+            my_, mx_ = meter_je_grad(pfad[0][1])
+            arme_.append((w, [((lon - pfad[0][0]) * mx_, (lat - pfad[0][1]) * my_) for lon, lat in pfad], w["breite"], weg_, (pfad[0], mx_, my_)))
+        else:
+            zwei = [a for a in arme_ if not einbahn(a[0]["t"])]
+            ein = [a for a in arme_ if einbahn(a[0]["t"])]
+            if len(zwei) != 1 or len(ein) != 2 or ein[0][3] == ein[1][3]:
+                continue
+            klassen = {a[0]["hw"] for a in arme_}
+            namen = {a[0]["t"].get("name") for a in arme_}
+            if len(klassen) != 1 and (len(namen) != 1 or None in namen):
+                continue
+            ring = gabel_trichter((zwei[0][1], zwei[0][2]), (ein[0][1], ein[0][2]), (ein[1][1], ein[1][2]))
+            if ring:
+                (lon0, lat0), mx_, my_ = zwei[0][4]
+                gabeln[ref] = [(lon0 + x / mx_, lat0 + y / my_) for x, y in ring]
     verbunden = [set() for _ in wege]
     for nummern in an_knoten.values():
         if len(nummern) > 1:
@@ -939,7 +1066,13 @@ def markierungen_bauen(roh, geteilt, furten=None):
         # Kreuzungsflächen an den Knoten dieses Wegs (je Knoten einmal): rund, in der Breite der breitesten Fahrbahn –
         # füllt die Zwickel zwischen den geraden Bandenden (Durchsicht der Nutzerin 14.12.)
         for (lon, lat), ref in zip(w["g"], refs):
-            if ref in echt and ref not in platz_gesehen:
+            if ref in gabeln and ref not in platz_gesehen:
+                platz_gesehen.add(ref)
+                aus.append(("platz", gabeln[ref], (round(breit[ref], 1), breit_klasse[ref], 1) if nur_bau.get(ref) else
+                            (round(breit[ref], 1), breit_klasse[ref])))
+                z["gabeln"] += 1
+                z["plaetze"] += 1
+            elif ref in echt and ref not in platz_gesehen:
                 platz_gesehen.add(ref)
                 r_m = breit[ref] / 2 + 0.2
                 my_, mx_ = meter_je_grad(lat)
