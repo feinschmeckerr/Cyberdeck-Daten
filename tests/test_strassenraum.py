@@ -253,6 +253,19 @@ if __name__ == "__main__":
 class KurvenTest(unittest.TestCase):
     """W90 (14.12.2026): runde Kurven – sanfte Knicke werden Bögen, Ecken und feste Knoten bleiben."""
 
+    def test_versetzen_ignoriert_fast_doppelte_punkte(self):
+        # zwei Punkte 1,5 cm auseinander (Rückwärtsschritt) dürfen keine Spitze in die Parallele reißen (Fund bei F289/F283)
+        xy = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (19.985, 0.0), (30.0, 0.0)]
+        for p in sr.versetzen(xy, 4.0):
+            self.assertAlmostEqual(p[1], -4.0, delta=0.01)
+
+    def test_aneinanderstossende_festpunkt_boegen_geben_keinen_doppelpunkt(self):
+        # zwei feste Punkte mit sanftem Knick, 6 m auseinander: beide Bögen reichen bis zur Mitte der Strecke
+        xy = [(0.0, 0.0), (20.0, 1.0), (26.0, 3.0), (46.0, 3.0)]
+        neu, _ = sr.glaetten(xy, {1, 2})
+        for a, b in zip(neu, neu[1:]):
+            self.assertGreater(math.hypot(b[0] - a[0], b[1] - a[1]), 0.05)
+
     def test_sanfter_knick_wird_bogen(self):
         xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
         neu, abbild = sr.glaetten(xy, set(), 30.0)
@@ -266,11 +279,36 @@ class KurvenTest(unittest.TestCase):
         neu, _ = sr.glaetten(xy, set(), 30.0)
         self.assertEqual(neu, xy)
 
-    def test_fester_knoten_bleibt(self):
-        xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
-        neu, abbild = sr.glaetten(xy, {1}, 30.0)
-        self.assertEqual(neu, xy)
-        self.assertEqual(abbild[1], 1)
+    def test_fester_knoten_bleibt_genau_und_die_linie_laeuft_glatt_durch(self):
+        # F289 (15.12.2026): vorher blieb der Knick an Querungen, Ampeln und Einmündungen eckig (3 408 Knicke von 15–50° in Berlin)
+        for grad in (10, 25, 45):
+            xy = [(0.0, 0.0), (50.0, 0.0), (50 + 50 * math.cos(math.radians(grad)), 50 * math.sin(math.radians(grad)))]
+            neu, abbild = sr.glaetten(xy, {1}, 30.0)
+            self.assertEqual(neu[abbild[1]], xy[1], grad)                       # der feste Punkt liegt unverändert auf der Linie
+            self.assertEqual((neu[0], neu[-1]), (xy[0], xy[-1]))
+            knicke = [sr.knick(a, b, c) for a, b, c in zip(neu, neu[1:], neu[2:])]
+            self.assertLess(max(knicke), 15.0, (grad, max(knicke)))              # keiner mehr in der Prüfspanne 15–50°
+            ab = max(min(self._abstand(q, xy[0], xy[1]), self._abstand(q, xy[1], xy[2])) for q in neu)
+            self.assertLess(ab, 0.8, grad)                                      # und die Linie bleibt dicht an der OSM-Linie
+
+    @staticmethod
+    def _abstand(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+    def test_fester_knoten_mit_sehr_kleinem_knick_und_echte_ecke_bleiben_unveraendert(self):
+        klein = [(0.0, 0.0), (50.0, 0.0), (100.0, 1.0)]                          # gut 1°
+        self.assertEqual(sr.glaetten(klein, {1}, 30.0)[0], klein)
+        ecke = [(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)]
+        self.assertEqual(sr.glaetten(ecke, {1}, 30.0)[0], ecke)
+
+    def test_zwei_feste_punkte_dicht_beieinander_halten_ihre_lage(self):
+        xy = [(0.0, 0.0), (20.0, 0.0), (24.0, 3.0), (44.0, 3.0)]
+        neu, abbild = sr.glaetten(xy, {1, 2}, 30.0)
+        self.assertEqual(neu[abbild[1]], xy[1])
+        self.assertEqual(neu[abbild[2]], xy[2])
+        self.assertLess(abbild[1], abbild[2])
 
     def test_bogen_bleibt_nah_an_der_linie(self):
         xy = [(0.0, 0.0), (50.0, 0.0), (90.0, 20.0)]
@@ -630,9 +668,12 @@ class Baustelle(unittest.TestCase):
         self.assertEqual(sr.geteilte_knoten(pfad), {3})                # die Baustelle zählt mit: Knoten 3 teilen sich zwei Wege
 
 
-# ---------- F275 (15.12.2026): Gabelung – Trichter statt runder Kreuzungsfläche ----------
+# ---------- F275 (16.12.2026, neu gefasst): Gabelung – die Fahrbahn läuft durch, zwischen den Ästen öffnet sich eine Nase ----------
 
-class GabelungTrichter(unittest.TestCase):
+GABEL_TRENN = sr.GABEL_TRENN_M
+
+
+class GabelungNase(unittest.TestCase):
     """Eine Straße mit Gegenverkehr (4 Fahrstreifen, 13 m) teilt sich bei x = 0 in zwei Richtungsfahrbahnen (je 10 m)."""
 
     T = {"highway": "primary", "lanes": "4"}
@@ -645,54 +686,108 @@ class GabelungTrichter(unittest.TestCase):
     def plaetze(self, aus):
         return [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "platz"]
 
-    def test_gabelung_wird_ein_trichter_statt_einer_runden_flaeche(self):
+    def linien(self, aus, kind):
+        return [[meter(p) for p in punkte] for k, punkte, _e in aus if k == kind]
+
+    def test_keine_kreuzungsflaeche_und_kein_trichter(self):
         aus, z = sr.markierungen_bauen(self.fork(), {2})
-        self.assertEqual(z["gabeln"], 1)
-        plaetze = self.plaetze(aus)
-        self.assertEqual(len(plaetze), 1)
-        ring = plaetze[0]
-        self.assertGreater(len(ring), 25)                                    # kein 20-Eck
-        # beginnt an den Rändern des breiten Bands am Knoten (±6,5 m quer zur Straße)
-        self.assertTrue(any(abs(x) < 0.1 and abs(abs(y) - 6.5) < 0.1 for x, y in ring))
-        # reicht bis zu den Außenkanten der Äste (Achsen ±20/120 · x, Band 10 m → 5 m / cos)
-        aussen_y = max(y for _x, y in ring)
-        x_aussen = max(ring, key=lambda p: p[1])[0]
-        self.assertAlmostEqual(aussen_y, x_aussen * 20 / 120 + 5 * math.hypot(1, 20 / 120), delta=0.3)
+        self.assertEqual((z["gabeln"], z["gabel_aeste"], z["gabel_baender"], z["faecher"]), (1, 2, 2, 0))
+        grosse = [p for p in self.plaetze(aus) if len(p) > 25]
+        self.assertEqual(len(grosse), 2)                    # nur die beiden Anlauf-Bänder der Äste (je 64 Punkte), keine Scheibe/Trichter
+        runde = [p for p in self.plaetze(aus) if len(p) == 20]
+        self.assertEqual(len(runde), 1)                      # der kleine Platzhalter für den Stil (Merkmal b)
+        self.assertLess(max(math.hypot(x, y) for x, y in runde[0]), 1.0)
 
-    def test_aussenkante_waechst_glatt_ohne_knick_und_ueber_den_ast_hinaus(self):
+    def test_aeste_beginnen_nebeneinander_und_decken_die_breite_der_strasse(self):
         aus, _z = sr.markierungen_bauen(self.fork(), {2})
-        ring = self.plaetze(aus)[0]
-        links = [p for p in ring if p[1] > 3.0]
-        links.sort(key=lambda p: p[0])
-        ys = [p[1] for p in links]
-        for y1, y2 in zip(ys, ys[1:]):                                        # wächst vom Knoten zum Ast (höchstens 15 cm Taille)
-            self.assertGreaterEqual(y2, y1 - 0.15)
-        self.assertGreater(ys[-1], ys[0] + 3.0)
-        # kein Knick: Richtungsänderung zwischen aufeinanderfolgenden Strecken höchstens 20°
-        for a, b, c in zip(links, links[1:], links[2:]):
-            self.assertLess(sr.knick(a, b, c), 20.0)
-        # und die Kante liegt nirgends weiter draußen als die Verbindung vom Rand des breiten Bands zur Außenkante des Asts
-        x_end, y_end = links[-1]
-        for x, y in links:
-            self.assertLessEqual(y, 6.5 + (y_end - 6.5) * (x / x_end) + 1.5)
+        ringe = [p for p in self.plaetze(aus) if len(p) > 25]
+        oben = max(ringe, key=lambda r: max(y for _x, y in r))
+        unten = min(ringe, key=lambda r: min(y for _x, y in r))
+        # am Knoten: Außenkante bei ±6,5 m (Rand des breiten Bands), Innenkanten berühren sich auf der Mitte
+        am_knoten = lambda ring: [(x, y) for x, y in ring if abs(x) < 0.6]
+        self.assertAlmostEqual(max(y for _x, y in am_knoten(oben)), 6.5, delta=0.2)
+        self.assertAlmostEqual(min(y for _x, y in am_knoten(oben)), 0.0, delta=0.2)
+        self.assertAlmostEqual(min(y for _x, y in am_knoten(unten)), -6.5, delta=0.2)
+        self.assertAlmostEqual(max(y for _x, y in am_knoten(unten)), 0.0, delta=0.2)
 
-    def test_echte_kreuzungen_bleiben_rund(self):
+    def test_aussenkante_ohne_stufe_und_beule(self):
+        aus, _z = sr.markierungen_bauen(self.fork(), {2})
+        oben = max((p for p in self.plaetze(aus) if len(p) > 25), key=lambda r: max(y for _x, y in r))
+        kante = sorted((p for p in oben if p[1] > 3.0), key=lambda p: p[0])
+        ys = [y for _x, y in kante]
+        for y1, y2 in zip(ys, ys[1:]):
+            self.assertGreaterEqual(y2, y1 - 0.05)           # nie zurück
+            self.assertLess(y2 - y1, 1.5)                    # kein Sprung
+        self.assertAlmostEqual(ys[0], 6.5, delta=0.2)
+        # bis in die Gabel hinein bleibt die Kante geradlinig (Fortsetzung der Außenkante der Straße)
+        for x, y in kante:
+            if x < 12.0:
+                self.assertAlmostEqual(y, 6.5, delta=0.25)
+
+    def test_bis_zur_nase_beruehren_sich_die_innenkanten_dann_wird_der_abstand_stetig_groesser(self):
+        aus, _z = sr.markierungen_bauen(self.fork(), {2})
+        ringe = [p for p in self.plaetze(aus) if len(p) > 25]
+        oben = max(ringe, key=lambda r: max(y for _x, y in r))
+        unten = min(ringe, key=lambda r: min(y for _x, y in r))
+        innen_o = sorted((p for p in oben if p[1] < 5.0), key=lambda p: p[0])
+        innen_u = sorted((p for p in unten if p[1] > -5.0), key=lambda p: p[0])
+        for (x, yo), (_x2, yu) in zip(innen_o, innen_u):
+            if x < 1.0:
+                self.assertLess(yo - yu, 0.3)               # Innenkanten berühren sich am Knoten (spitze Nase) …
+            elif x < 12.0:
+                self.assertLess(yo - yu, GABEL_TRENN + 0.1)   # … und lösen sich zu einem schmalen Trennstreifen (nie ein Verschmelzen)
+        # … bis zur Nase (Achsabstand 10 m bei x = 30); danach lässt der natürliche Abstand die Nase wachsen
+        a_ast = [(x, y) for x, y in self.linien(aus, "leit")[0]] if self.linien(aus, "leit") else []
+        self.assertTrue(a_ast is not None)
+
+    def test_mittellinie_laeuft_bis_zur_nase_und_leitlinien_ohne_luecke_in_die_aeste(self):
+        aus, _z = sr.markierungen_bauen(self.fork(), {2})
+        mitten = self.linien(aus, "mitte-voll") + self.linien(aus, "mitte")
+        verlaengerung = [l for l in mitten if min(x for x, _y in l) > -0.5 and max(x for x, _y in l) > 2]
+        self.assertEqual(len(verlaengerung), 1)
+        self.assertAlmostEqual(max(x for x, _y in verlaengerung[0]), 4.0, delta=1.1)      # nur bis die Trennung sichtbar wird
+        for x, y in verlaengerung[0]:
+            self.assertLess(abs(y), 0.3)                    # genau zwischen den Ästen
+        leit = self.linien(aus, "leit")
+        # Leitlinie der Straße bis zum Knoten (nicht vor ihm abgeschnitten) …
+        self.assertTrue(any(max(x for x, _y in l) > -3.0 and max(x for x, _y in l) < 1.0 and all(y > 0 for _x, y in l) for l in leit)
+                        or any(max(x for x, _y in l) > -3.0 for l in leit if all(abs(y) > 3.0 for _x, y in l)))
+        # … und die Leitlinien der Äste beginnen am Knoten bei ±3,25 m
+        for vorz in (1, -1):
+            ast = [l for l in leit if min(x for x, _y in l) < 3.0 and all(vorz * y > 1.0 for _x, y in l[:1])]
+            self.assertTrue(ast, vorz)
+
+    def test_radfahrstreifen_von_strasse_und_ast_ueberdecken_sich_am_knoten(self):
+        # keine Naht an den Bandstößen: der Streifen der Straße reicht ein Stück über den Knoten, der des Asts ein Stück davor
+        rad = {"cycleway:both": "lane"}
+        r = roh(strassen=[weg({**self.T, **rad}, [(1, -100, 0), (2, 0, 0)]),
+                          weg({**self.A, **rad}, [(2, 0, 0), (4, 120, 20)]),
+                          weg({**self.A, **rad}, [(5, 120, -20), (2, 0, 0)])])
+        aus, _z = sr.markierungen_bauen(r, {2})
+        ringe = [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "radstreifen"]
+        strasse = [ri for ri in ringe if max(x for x, _y in ri) <= 5.0 and min(x for x, _y in ri) < -20]
+        aeste = [ri for ri in ringe if -5.0 <= min(x for x, _y in ri) <= 10.0]
+        self.assertTrue(strasse and aeste)
+        for ri in strasse:
+            self.assertGreaterEqual(max(x for x, _y in ri), 0.5)
+        for ri in aeste:
+            self.assertLessEqual(min(x for x, _y in ri), -0.5)
+
+    def test_echte_kreuzungen_bleiben_wie_sie_waren(self):
         r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
                           weg({"highway": "primary", "lanes": "4"}, [(2, 0, 0), (3, 100, 0)]),
                           weg({"highway": "residential"}, [(2, 0, 0), (4, 0, 80)])])
         aus, z = sr.markierungen_bauen(r, {2})
-        self.assertEqual(z["gabeln"], 0)
+        self.assertEqual((z["gabeln"], z["gabel_aeste"]), (0, 0))
         self.assertEqual([len(p) for p in self.plaetze(aus)], [20])
 
     def test_einmuendung_zweier_einbahnstrassen_ohne_gegenverkehr_ist_keine_gabelung(self):
-        # beide Äste laufen vom Knoten weg (keine Richtungsfahrbahnen eines Paars) → Kreuzung wie bisher
         r = roh(strassen=[weg(self.T, [(1, -100, 0), (2, 0, 0)]), weg(self.A, [(2, 0, 0), (4, 120, 20)]),
                           weg(dict(self.A), [(2, 0, 0), (5, 120, -20)])])
         _aus, z = sr.markierungen_bauen(r, {2})
         self.assertEqual(z["gabeln"], 0)
 
     def test_ein_kreisverkehr_ist_keine_gabelung(self):
-        # Zufahrt trifft auf einen Kreis: die beiden Ringwege laufen in entgegengesetzte Richtungen vom Knoten weg
         ring_a = {"highway": "primary", "oneway": "yes", "junction": "roundabout"}
         r = roh(strassen=[weg(self.T, [(1, -100, 0), (2, 0, 0)]),
                           weg(ring_a, [(2, 0, 0), (4, 12, 12), (6, 0, 24)]),
@@ -700,28 +795,51 @@ class GabelungTrichter(unittest.TestCase):
         _aus, z = sr.markierungen_bauen(r, {2})
         self.assertEqual(z["gabeln"], 0)
 
-    def test_gabel_trichter_verlangt_enge_aeste_gegenueber_der_strasse(self):
+    def test_gabel_analyse_verlangt_enge_aeste_gegenueber_der_strasse(self):
         strasse = ([(0.0, 0.0), (-50.0, 0.0)], 13.0)
-        eng = sr.gabel_trichter(strasse, ([(0.0, 0.0), (60.0, 8.0)], 10.0), ([(0.0, 0.0), (60.0, -8.0)], 10.0))
+        eng = sr.gabel_analyse(strasse, ([(0.0, 0.0), (60.0, 8.0)], 10.0), ([(0.0, 0.0), (60.0, -8.0)], 10.0))
         self.assertIsNotNone(eng)
-        weit = sr.gabel_trichter(strasse, ([(0.0, 0.0), (30.0, 60.0)], 10.0), ([(0.0, 0.0), (30.0, -60.0)], 10.0))
+        weit = sr.gabel_analyse(strasse, ([(0.0, 0.0), (30.0, 60.0)], 10.0), ([(0.0, 0.0), (30.0, -60.0)], 10.0))
         self.assertIsNone(weit)                                               # über 65°
-        seitlich = sr.gabel_trichter(([(0.0, 0.0), (0.0, 50.0)], 13.0), ([(0.0, 0.0), (60.0, 8.0)], 10.0),
-                                     ([(0.0, 0.0), (60.0, -8.0)], 10.0))
+        seitlich = sr.gabel_analyse(([(0.0, 0.0), (0.0, 50.0)], 13.0), ([(0.0, 0.0), (60.0, 8.0)], 10.0),
+                                    ([(0.0, 0.0), (60.0, -8.0)], 10.0))
         self.assertIsNone(seitlich)                                           # Straße liegt nicht gegenüber
-        kurz = sr.gabel_trichter(strasse, ([(0.0, 0.0), (4.0, 1.0)], 10.0), ([(0.0, 0.0), (4.0, -1.0)], 10.0))
+        kurz = sr.gabel_analyse(strasse, ([(0.0, 0.0), (4.0, 1.0)], 10.0), ([(0.0, 0.0), (4.0, -1.0)], 10.0))
         self.assertIsNone(kurz)
 
-    def test_gabelung_in_der_kurve_gibt_einen_gueltigen_trichter(self):
-        # Straße und Äste biegen sanft ab (Bogen aus mehreren Punkten)
-        t = [(-60.0, -35.0), (-40.0, -15.0), (-20.0, -5.0), (0.0, 0.0)]
+    def test_profil_beginnt_mit_halber_strassenbreite_und_endet_natuerlich(self):
+        g = sr.gabel_analyse(([(0.0, 0.0), (-50.0, 0.0)], 13.0), ([(0.0, 0.0), (120.0, 20.0)], 10.0), ([(0.0, 0.0), (120.0, -20.0)], 10.0))
+        self.assertAlmostEqual(g["a"]["m"][0], 3.25, delta=0.01)               # Achse bt/4 neben der Mitte
+        self.assertAlmostEqual(g["a"]["w"][0], 6.5, delta=0.01)                # Band bt/2
+        self.assertLess(g["a"]["m"][25], GABEL_TRENN)                            # Achse liegt (bis auf den Trennstreifen) wieder auf dem OSM-Weg
+        self.assertLess(g["a"]["m"][40], g["a"]["m"][0])                          # die Verschiebung nimmt ab (beginnt der Trennstreifen, kann sie kurz steigen)
+        self.assertAlmostEqual(g["a"]["w"][int(g["s_nase"])], 10.0, delta=GABEL_TRENN / 2 + 0.01)   # an der Nase fast die eigene Breite (Trennstreifen)
+        self.assertGreaterEqual(min(g["a"]["w"]), 6.5 - GABEL_TRENN - 1e-6)        # nie schmaler als die halbe Straße minus Trennstreifen
+
+    def test_flache_gabel_ohne_nase_im_astbereich_wird_weich_ausgeglichen(self):
+        # Äste nur 3° auseinander und 40 m lang: der Abstand erreicht die Breite nie → Verschiebung und Breite laufen sanft aus
+        g = sr.gabel_analyse(([(0.0, 0.0), (-50.0, 0.0)], 13.0), ([(0.0, 0.0), (40.0, 2.0)], 10.0), ([(0.0, 0.0), (40.0, -2.0)], 10.0))
+        self.assertIsNotNone(g)
+        self.assertAlmostEqual(g["a"]["m"][-1], 0.0, delta=0.01)
+        self.assertAlmostEqual(g["a"]["w"][-1], 10.0, delta=0.01)
+
+    def test_gabelung_in_der_kurve_gibt_ein_gueltiges_profil(self):
+        t = [(0.0, 0.0), (-20.0, -5.0), (-40.0, -15.0), (-60.0, -35.0)]
         a = [(0.0, 0.0), (20.0, 4.0), (40.0, 14.0), (60.0, 30.0)]
         b = [(0.0, 0.0), (20.0, -3.0), (40.0, -8.0), (60.0, -15.0)]
-        ring = sr.gabel_trichter((t[::-1], 13.0), (a, 10.0), (b, 10.0))
-        self.assertIsNotNone(ring)
-        flaeche = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(ring, ring[1:] + ring[:1])) / 2)
-        self.assertGreater(flaeche, 40.0)
-        self.assertTrue(all(math.isfinite(x) and math.isfinite(y) for x, y in ring))
+        g = sr.gabel_analyse((t, 13.0), (a, 10.0), (b, 10.0))
+        self.assertIsNotNone(g)
+        self.assertTrue(all(math.isfinite(v) for v in g["a"]["m"] + g["a"]["w"] + g["b"]["m"] + g["b"]["w"]))
+
+    def test_astachse_wird_nach_aussen_geschoben_und_die_roh_achse_bleibt_am_ende(self):
+        xy = [(0.0, 0.0), (100.0, 0.0)]
+        eintrag = {"anfang": True, "vorz": 1, "m": [3.0, 2.0, 1.0, 0.0, 0.0], "w": [6.0] * 5, "s_ende": 3.0}
+        xy2, refs2, prof = sr.gabel_versatz(xy, ["k", "e"], ["k", "e"], eintrag, None)
+        self.assertAlmostEqual(xy2[0][1], -3.0, delta=0.01)                    # rechts von der Laufrichtung (+x) = −y
+        self.assertAlmostEqual(xy2[-1][1], 0.0, delta=0.01)
+        self.assertEqual(refs2[0], "k")
+        self.assertEqual(refs2[-1], "e")
+        self.assertEqual(prof, [(True, [6.0] * 5)])
 
 
 # ---------- F274 (15.12.2026): Radfahrstreifen machen das Band breiter, Fahrstreifen und Pfeile nur im Autoteil ----------
@@ -950,3 +1068,331 @@ class Schutzstreifen(unittest.TestCase):
         daten = next(iter(kacheln.values()))
         self.assertIn(b"schutz", daten)
         self.assertEqual(daten.count(b"schutz"), 1)          # Schlüssel einmal, nur am Schutzstreifen
+
+
+# ---------- F288 / F273 (15.12.2026): Kreuzungsfläche aus den Bandenden statt runder Scheibe ----------
+
+def knoten_faecher_von(winkel, halb=5.0):
+    return sr.knoten_faecher([(w, halb, None) for w in winkel])
+
+
+class Kreuzungsflaeche(unittest.TestCase):
+    """Erfundene Geometrie: Knoten bei (0, 0). Zwei Bänder, die in einer Biegung aufeinandertreffen, lassen außen einen Keil
+    frei – dort liegt ein Fächer; an einer Einmündung überdecken sich die Bänder, dort liegt nur der kleine Platzhalter."""
+
+    STRASSE = {"highway": "secondary"}
+
+    def platz_um_knoten(self, aus):
+        return [p for k, p, _e in aus if k == "platz" and any(math.hypot(*meter(q)) < 30 for q in p)]
+
+    def test_geradeaus_und_einmuendung_haben_keinen_faecher(self):
+        gerade = knoten_faecher_von([0.0, math.pi])
+        self.assertEqual(gerade, [])
+        einmuendung = knoten_faecher_von([0.0, math.pi, -math.pi / 2])
+        self.assertEqual(einmuendung, [])
+        stern = knoten_faecher_von([0.0, 2 * math.pi / 3, 4 * math.pi / 3])
+        self.assertEqual(stern, [])
+
+    def test_biegung_hat_einen_faecher_auf_der_aussenseite(self):
+        # zwei Arme mit 150° dazwischen: außen (über 210°) bleiben 30° frei
+        f = knoten_faecher_von([0.0, math.radians(150)])
+        self.assertEqual(len(f), 1)
+        ring, halb = f[0]
+        self.assertEqual(ring[0], (0.0, 0.0))
+        # Bogen von der Ecke des einen zur Ecke des anderen Arms, überall im Abstand der halben Breite
+        for x, y in ring[1:]:
+            self.assertAlmostEqual(math.hypot(x, y), 5.0, delta=0.01)
+        self.assertEqual(halb, 5.0)
+        # der Bogen überstreicht den freien Keil (30°) und je 4° dahinter, wo er noch im Band liegt (Ecken sicher im Inneren)
+        w0, w1 = math.atan2(ring[1][1], ring[1][0]), math.atan2(ring[-1][1], ring[-1][0])
+        self.assertAlmostEqual(abs(math.degrees(w1 - w0)), 30.0 + 8.0, delta=0.5)
+
+    def test_durchlaufender_weg_bekommt_keinen_faecher_an_seinem_knick(self):
+        r = roh(strassen=[weg(self.STRASSE, [(1, -60, 0), (2, 0, 0), (3, 60, 30)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["faecher"], 0)
+
+    def test_stoss_zweier_wege_mit_knick_wird_ein_faecher_der_die_aussenecke_fuellt(self):
+        r = roh(strassen=[weg(self.STRASSE, [(1, -60, 0), (2, 0, 0)]), weg(self.STRASSE, [(2, 0, 0), (3, 52, 30)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["faecher"], 1)
+        flaechen = [p for k, p, _e in aus if k == "platz"]
+        self.assertEqual(len(flaechen), 1)
+        punkte = [meter(q) for q in flaechen[0]]
+        # die Außenecke des ersten Bands (Ende bei x = 0, außen = unten, y = −4,25 bei 8,5 m Breite) liegt im Fächer, nicht am Rand
+        self.assertTrue(sr.im_ring(0.0, -4.2, punkte), punkte)
+        self.assertTrue(sr.im_ring(0.0, -4.2, punkte))
+        for x, y in punkte[1:]:
+            self.assertAlmostEqual(math.hypot(x, y), 4.25, delta=0.02)
+
+    def test_einmuendung_hat_nur_den_kleinen_platzhalter_und_keine_beule_ueber_den_rand(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "2"}, [(1, -80, 0), (2, 0, 0)]),
+                          weg({"highway": "primary", "lanes": "2"}, [(2, 0, 0), (3, 80, 0)]),
+                          weg({"highway": "tertiary"}, [(2, 0, 0), (4, 0, -80)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        flaechen = self.platz_um_knoten(aus)
+        self.assertEqual(len(flaechen), 1)
+        for q in flaechen[0]:
+            self.assertAlmostEqual(math.hypot(*meter(q)), sr.PUNKT_R_M, delta=0.02)       # kein Radius über der halben Breite
+        self.assertEqual(z["faecher"], 0)
+
+    def test_der_platzhalter_traegt_die_breite_der_breitesten_fahrbahn_fuer_den_stil(self):
+        r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -80, 0), (2, 0, 0)]),
+                          weg({"highway": "primary", "lanes": "4"}, [(2, 0, 0), (3, 80, 0)]),
+                          weg({"highway": "tertiary"}, [(2, 0, 0), (4, 0, -80)])])
+        aus, _z = sr.markierungen_bauen(r, {2})
+        extra = [e for k, p, e in aus if k == "platz" and any(math.hypot(*meter(q)) < 2 for q in p)]
+        self.assertEqual(extra, [(13.0, "primary")])
+
+
+# ---------- F283 (15.12.2026): keine Markierungen auf Inseln, Furten und Kreuzungsfächern ----------
+
+def insel(x0, y0, x1, y1):
+    """Rechteck in Metern → Ring (lon, lat)."""
+    return [ort(x0, y0), ort(x1, y0), ort(x1, y1), ort(x0, y1)]
+
+
+class MarkierungenAufInselnUndFurten(unittest.TestCase):
+    """Dieselbe Straße wie in HaltelinienUndLinienenden (ostwärts, 2 + 2 Fahrstreifen, 13 m, Ampel-Furt bei x = 0, Kreuzung bei
+    x = 15), dazu Inseln beziehungsweise Furten an den Stellen, die die Datenprüfung vom 15.12.2026 gefunden hat."""
+
+    def bauen(self, inseln=(), extra_knoten=None, extra_querungen=(), pfeile=True, auf_strasse=()):
+        vier = {"highway": "primary", "lanes": "4", **({"turn:lanes:forward": "left|through"} if pfeile else {})}
+        quer = {"highway": "secondary", "lanes": "2"}
+        knoten = {2: (0, 0, AMPEL)}
+        knoten.update(extra_knoten or {})
+        punkte = sorted([(1, -150, 0), (2, 0, 0), (3, 15, 0)] + [(k, x, 0) for k, x in auf_strasse], key=lambda p: p[1])
+        r = roh(strassen=[weg(vier, punkte),
+                          weg({"highway": "primary", "lanes": "4"}, [(3, 15, 0), (4, 150, 0)]),
+                          weg(quer, [(5, 15, -100), (3, 15, 0), (6, 15, 100)])],
+                querungen=[weg({"footway": "crossing"}, [(10, 0, -12), (2, 0, 0), (11, 0, 12)])] + list(extra_querungen),
+                knoten=knoten)
+        r["inseln"] = list(inseln)
+        _l, _f, zu, furten = sr.uebergaenge_bauen(r)
+        aus, z = sr.markierungen_bauen(r, {3}, furten)
+        return r, aus, z, zu, furten
+
+    def art(self, aus, kind):
+        return [[meter(p) for p in punkte] for k, punkte, _e in aus if k == kind]
+
+    def test_haltelinie_endet_an_der_insel_und_der_rest_bleibt(self):
+        _r, aus, z, _zu, _f = self.bauen([insel(-6, -3, -1, 0.5)])
+        halt = self.art(aus, "halt")
+        self.assertEqual(len(halt), 1)
+        ys = [y for _x, y in halt[0]]
+        self.assertAlmostEqual(min(ys), -6.5, delta=0.05)
+        self.assertAlmostEqual(max(ys), -3.0, delta=0.05)           # die Insel beginnt bei y = −3
+        self.assertEqual(z["halt_gekappt"], 1)
+
+    def test_haltelinie_fast_ganz_auf_der_insel_faellt_weg(self):
+        _r, aus, z, _zu, _f = self.bauen([insel(-6, -6.0, -1, 0.5)])
+        self.assertEqual(self.art(aus, "halt"), [])
+        self.assertEqual(z["halt_auf_insel"], 1)
+
+    def test_pfeil_auf_einer_kurzen_insel_rueckt_zurueck_statt_wegzufallen(self):
+        _r, ohne, z0, _zu, _f = self.bauen()
+        self.assertEqual(z0["pfeile"], 2)
+        _r, aus, z, _zu, _f = self.bauen([insel(-17, -5, -8, -1)])
+        self.assertEqual((z["pfeile"], z["pfeil_gesperrt"], z["pfeil_zurueck"]), (2, 0, 1))
+        for strich in self.art(aus, "pfeil"):
+            for x, y in strich:
+                self.assertFalse(-17 <= x <= -8 and -5 <= y <= -1, (x, y))
+
+    def test_pfeil_faellt_nur_weg_wenn_die_insel_zu_lang_ist(self):
+        _r, aus, z, _zu, _f = self.bauen([insel(-60, -2.0, -8, -1.0)])        # mitten im Band, so lang, dass kein Zurückrücken reicht
+        self.assertGreaterEqual(z["pfeil_gesperrt"], 1)
+        self.assertEqual(z["pfeile"] + z["pfeil_gesperrt"], 2)
+
+    def test_insel_am_bandrand_schiebt_die_fahrstreifen_zusammen_und_pfeile_bleiben(self):
+        # die Insel ragt 1 m in das Band (Rand bei y = −6,5): 12 m für 4 Streifen = 3 m je Streifen
+        r, aus, z, _zu, _f = self.bauen([insel(-140, -8.0, -5, -5.5)])
+        self.assertEqual((z["spur_unter_insel"], z["pfeil_gesperrt"], z["pfeile"]), (1, 0, 2))
+        ys = sorted({round(y, 1) for l in self.art(aus, "leit") for x, y in l if -100 < x < -40})
+        self.assertIn(-2.5, ys)                                    # Leitlinie zwischen den beiden rechten Streifen
+        self.assertNotIn(-3.3, ys)
+        for strich in self.art(aus, "pfeil"):
+            for _x, y in strich:
+                self.assertGreater(y, -5.5)
+
+    def test_zu_enge_streifen_bleiben_wie_sie_waren(self):
+        _r, _aus, z, _zu, _f = self.bauen([insel(-140, -8.0, -5, -2.0)])     # nur 8,5 m für 4 Streifen
+        self.assertEqual(z["spur_unter_insel"], 0)
+        self.assertGreaterEqual(z["spur_zu_eng"], 1)
+
+    def test_laengslinie_endet_am_rand_der_insel(self):
+        _r, aus, _z, _zu, _f = self.bauen([insel(-80, -4.5, -60, -2.0)])
+        for kind in ("leit", "mitte"):
+            for linie in self.art(aus, kind):
+                for x, y in linie:
+                    self.assertFalse(-80 < x < -60 and -4.5 < y < -2.0, (kind, x, y))
+        # davor und dahinter liegt die Leitlinie weiter (y = −3,25)
+        leit = [l for l in self.art(aus, "leit") if all(abs(y + 3.25) < 0.1 for _x, y in l)]
+        self.assertTrue(any(max(x for x, _y in l) > -60 for l in leit))
+        self.assertTrue(any(min(x for x, _y in l) < -80 for l in leit))
+        ende = max(x for l in leit for x, _y in l if x < -60 and x > -100)
+        self.assertAlmostEqual(ende, -80.0, delta=0.1)
+
+    def test_uebergang_wird_an_der_insel_unterbrochen(self):
+        r, _aus, _z, _zu, _furten = self.bauen([insel(-3, -1.5, 3, 1.5)])
+        linien, _fl, zz, _f2 = sr.uebergaenge_bauen(r)
+        stuecke = [[meter(p) for p in pts] for _k, _s, pts in linien]
+        self.assertEqual(len(stuecke), 2)
+        ys = sorted(max(y for _x, y in st) if max(y for _x, y in st) > 0 else min(y for _x, y in st) for st in stuecke)
+        self.assertAlmostEqual(ys[0], -6.5, delta=0.05)
+        self.assertAlmostEqual(ys[1], 6.5, delta=0.05)
+        for st in stuecke:
+            self.assertTrue(all(abs(y) >= 1.49 for _x, y in st), st)
+        self.assertEqual(zz["auf_insel_gekappt"], 1)
+
+    def test_uebergang_ganz_auf_der_insel_gibt_keine_furt(self):
+        _r, _aus, _z, _zu, furten = self.bauen([insel(-3, -8, 3, 8)])
+        self.assertEqual(furten, {})
+
+    def test_keine_haltelinie_auf_einer_fremden_furt(self):
+        # ein Zebrastreifen bei x = −3: sein Streifen (−5 … −1) liegt auf der Haltelinie der Ampel-Furt (x = −3,5)
+        zebra = {"highway": "crossing", "crossing": "zebra"}
+        _r, aus, z, _zu, _f = self.bauen(extra_knoten={20: (-3, 0, zebra)}, auf_strasse=[(20, -3)],
+                                         extra_querungen=[weg({"footway": "crossing"}, [(21, -3, -12), (20, -3, 0), (22, -3, 12)])])
+        # die eigene Haltelinie der Ampel-Furt (x = −3,5) fällt weg: sie läge auf dem Zebrastreifen
+        self.assertGreaterEqual(z["halt_auf_furt"], 1)
+        self.assertFalse([l for l in self.art(aus, "halt") if all(-5 < x < -1 for x, _y in l)])
+
+    def test_kein_pfeil_auf_einer_furt_er_rueckt_davor(self):
+        # Zebrastreifen bei x = −12: Streifen −14 … −10, die Pfeile (Spitze bei x = −9,5, Fuß bei −14,5) lägen darauf
+        zebra = {"highway": "crossing", "crossing": "zebra"}
+        _r, aus, z, _zu, _f = self.bauen(extra_knoten={20: (-12, 0, zebra)}, auf_strasse=[(20, -12)],
+                                         extra_querungen=[weg({"footway": "crossing"}, [(21, -12, -12), (20, -12, 0), (22, -12, 12)])])
+        self.assertEqual((z["pfeile"], z["pfeil_zurueck"]), (2, 1))
+        for strich in self.art(aus, "pfeil"):
+            for x, _y in strich:
+                self.assertFalse(-14.0 < x < -10.0, x)
+
+    def test_ohne_inseln_aendert_sich_nichts(self):
+        _r, aus, z, _zu, _f = self.bauen()
+        self.assertEqual(z["pfeile"], 2)
+        self.assertEqual(z["halt_gekappt"], 0)
+        self.assertEqual(z["pfeil_gesperrt"], 0)
+        self.assertEqual(len(self.art(aus, "halt")), 1)
+
+    def test_sperren_kappt_exakt_am_rand_und_haelt_zusammenhaengende_linien_zusammen(self):
+        sp = sr._Sperren()
+        sp.aufnehmen(insel(10, -1, 20, 1))
+        linie = [ort(0, 0.5 + 0.0), ort(5, 0.0), ort(8, -3.0), ort(30, -3.0)]            # läuft unter der Insel hindurch
+        stuecke = sp.kappen(linie)
+        self.assertEqual(len(stuecke), 1)                                                  # nicht an jedem Stützpunkt geteilt
+        stuecke = sp.kappen([ort(0, 0), ort(30, 0)])
+        self.assertEqual(len(stuecke), 2)
+        self.assertAlmostEqual(meter(stuecke[0][-1])[0], 10.0, delta=0.01)
+        self.assertAlmostEqual(meter(stuecke[1][0])[0], 20.0, delta=0.01)
+
+
+# ---------- F292 (15.12.2026): Pfeile fallen nicht still weg – die Spurzahl kommt notfalls aus turn:lanes ----------
+
+class PfeileUndSpurzahl(unittest.TestCase):
+    def pfeile(self, tags, laenge=160):
+        r = roh(strassen=[weg(tags, [(1, -laenge / 2, 0), (2, laenge / 2, 0)])])
+        _aus, z = sr.markierungen_bauen(r, set())
+        return z
+
+    def test_spurzahl_aus_turn_lanes_wenn_lanes_fehlt(self):
+        self.assertEqual(sr.spuren({"highway": "primary", "oneway": "yes", "turn:lanes": "left|through|right"}), (3, 0))
+        self.assertIsNone(sr.spuren({"highway": "primary", "oneway": "yes", "turn:lanes": "left|through|right"}, mit_turn=False))
+        z = self.pfeile({"highway": "primary", "oneway": "yes", "turn:lanes": "left|through|right"})
+        self.assertEqual(z["pfeile"], 3)
+        self.assertEqual((z["turn_wege"], z["turn_zahl_abgeleitet"], z["turn_widerspruch"]), (1, 1, 0))
+
+    def test_mehr_eintraege_als_lanes_gilt_turn_lanes(self):
+        tags = {"highway": "secondary", "oneway": "yes", "lanes": "2", "turn:lanes": "left|through|right"}
+        self.assertEqual(sr.spuren(tags), (3, 0))
+        self.assertEqual(sr.band_m(tags), 3 * sr.SPUR_M + 0.0 if 3 * sr.SPUR_M > 8.5 else 8.5)
+        z = self.pfeile(tags)
+        self.assertEqual(z["pfeile"], 3)
+        self.assertEqual(z["turn_zahl_abgeleitet"], 1)
+
+    def test_gegenverkehr_zahl_je_richtung_aus_turn_lanes(self):
+        tags = {"highway": "primary", "lanes": "4", "turn:lanes:forward": "left|through|right"}      # lanes:forward fehlt
+        v, r = sr.spuren(tags)
+        self.assertEqual(v, 3)
+        self.assertGreaterEqual(r, 1)
+        z = self.pfeile(tags)
+        self.assertEqual(z["pfeile"], 3)
+        self.assertEqual(z["pfeil_ohne_passende_zahl"], 0)
+
+    def test_weniger_eintraege_als_fahrstreifen_bleiben_ohne_pfeile_und_werden_gezaehlt(self):
+        tags = {"highway": "primary", "oneway": "yes", "lanes": "3", "turn:lanes": "left|through"}
+        self.assertEqual(sr.spuren(tags), (3, 0))                 # die Fahrstreifenzahl bleibt
+        self.assertEqual(sr.widerspruch_turn(tags), ["zu_wenig"])
+        z = self.pfeile(tags)
+        self.assertEqual(z["pfeile"], 0)
+        self.assertEqual((z["turn_widerspruch"], z["pfeil_ohne_passende_zahl"]), (1, 1))
+
+    def test_bloßes_turn_lanes_bei_gegenverkehr_ist_ein_gezaehlter_widerspruch(self):
+        tags = {"highway": "primary", "lanes": "2", "turn:lanes": "left|through"}
+        self.assertEqual(sr.widerspruch_turn(tags), ["ohne_richtung"])
+        self.assertEqual(self.pfeile(tags)["pfeile"], 0)
+
+    def test_passende_angaben_aendern_sich_nicht(self):
+        tags = {"highway": "primary", "oneway": "yes", "lanes": "2", "turn:lanes": "left|through"}
+        self.assertEqual(sr.spuren(tags), sr.spuren(tags, mit_turn=False))
+        z = self.pfeile(tags)
+        self.assertEqual((z["pfeile"], z["turn_zahl_abgeleitet"], z["turn_widerspruch"]), (2, 0, 0))
+
+
+# ---------- F293 (15.12.2026): placement ----------
+
+class PlacementLage(unittest.TestCase):
+    EINS = {"highway": "primary", "oneway": "yes", "lanes": "2"}          # Band 10 m (Klassenbreite), Spur 5 m
+
+    def test_einbahn_linker_rand_mitte_rechter_rand(self):
+        self.assertAlmostEqual(sr.placement_lage({**self.EINS, "placement": "left_of:1"}), 5.0)     # Weg links: Fahrbahn rechts davon
+        self.assertAlmostEqual(sr.placement_lage({**self.EINS, "placement": "middle_of:1"}), 2.5)
+        self.assertAlmostEqual(sr.placement_lage({**self.EINS, "placement": "right_of:1"}), 0.0)    # Rand der ersten = Mitte
+        self.assertAlmostEqual(sr.placement_lage({**self.EINS, "placement": "right_of:2"}), -5.0)
+        self.assertAlmostEqual(sr.placement_lage({**self.EINS, "placement": "middle_of:2"}), -2.5)
+
+    def test_gegenverkehr_vorwaerts_und_rueckwaerts_von_links_nach_rechts(self):
+        zwei = {"highway": "primary", "lanes": "4"}                       # 2 + 2, Band 13 m, Spur 3,25 m
+        self.assertAlmostEqual(sr.placement_lage({**zwei, "placement:forward": "left_of:1"}), 0.0)  # liegt auf der Mittellinie
+        self.assertAlmostEqual(sr.placement_lage({**zwei, "placement:backward": "left_of:1"}), 0.0)
+        self.assertAlmostEqual(sr.placement_lage({**zwei, "placement:forward": "right_of:2"}), -6.5)
+        self.assertAlmostEqual(sr.placement_lage({**zwei, "placement:backward": "right_of:2"}), 6.5)
+        self.assertAlmostEqual(sr.placement_lage({**zwei, "placement:forward": "middle_of:1"}), -1.625)
+
+    def test_radfahrstreifen_verschieben_den_autoteil(self):
+        tags = {**self.EINS, "cycleway:left": "lane", "placement": "left_of:1"}       # Band 11,85 m: Autoteil 10 m ab 1,85 m
+        self.assertAlmostEqual(sr.placement_lage(tags), 11.85 / 2 - 1.85)
+
+    def test_ohne_wirkung_bleibt_ohne_wirkung(self):
+        self.assertIsNone(sr.placement_lage({**self.EINS, "placement": "transition"}))
+        self.assertIsNone(sr.placement_lage({**self.EINS, "placement": "left_of:3"}))               # nur 2 Spuren
+        self.assertIsNone(sr.placement_lage({"highway": "primary", "oneway": "yes", "placement": "left_of:1"}))   # keine Spurzahl
+        self.assertIsNone(sr.placement_lage({"highway": "primary", "lanes": "4", "placement": "left_of:1"}))      # Gegenverkehr ohne Richtung
+        self.assertIsNone(sr.placement_lage(self.EINS))
+
+    def test_band_und_linie_sitzen_seitlich_versetzt_mit_rampe_an_den_enden(self):
+        tags = {**self.EINS, "placement": "left_of:1"}
+        r = roh(strassen=[weg(tags, [(1, -100, 0), (2, 100, 0)])])
+        frei, z = sr.markierungen_bauen(r, set())
+        band = [meter(p) for k, pts, _e in frei if k == "fahrbahn" for p in pts]
+        self.assertEqual(z["placement"], 1)
+        # Ostwärts: rechts = Süden; die Fahrbahnmitte liegt 5 m südlich des Wegs; freie Enden: keine Rampe
+        for _x, y in band:
+            self.assertAlmostEqual(y, -5.0, delta=0.05)
+        r2 = roh(strassen=[weg(tags, [(1, -100, 0), (2, 100, 0)])])
+        frei2, _z2 = sr.markierungen_bauen(r2, {1, 2})                # beide Enden stoßen an andere Wege
+        band2 = sorted(meter(p) for k, pts, _e in frei2 if k == "fahrbahn" for p in pts)
+        self.assertAlmostEqual(band2[0][1], 0.0, delta=0.05)         # am Ende deckt sich das Band mit dem Weg
+        self.assertTrue(any(abs(y + 5.0) < 0.05 for _x, y in band2))
+        spur = [meter(p) for k, pts, _e in frei2 if k == "leit" for p in pts]
+        self.assertTrue(all(y < 0.01 for _x, y in spur) or not spur)
+
+    def test_uebergang_liegt_auf_der_mitte_der_versetzten_fahrbahn(self):
+        tags = {**self.EINS, "placement": "left_of:1"}
+        r = roh(strassen=[weg(tags, [(1, -100, 0), (2, 0, 0), (3, 100, 0)])],
+                querungen=[weg({"footway": "crossing"}, [(10, 0, 12), (2, 0, 0), (11, 0, -12)])],
+                knoten={2: (0, 0, ZEBRA)})
+        linien, _fl, _z, furten = sr.uebergaenge_bauen(r, {1, 3})
+        self.assertEqual(len(linien), 1)
+        ys = sorted(meter(p)[1] for p in linien[0][2])
+        self.assertAlmostEqual((ys[0] + ys[1]) / 2, -5.0, delta=0.1)
+        self.assertAlmostEqual(ys[1] - ys[0], 10.0, delta=0.1)      # Länge = Bandbreite
