@@ -176,7 +176,7 @@ class Kacheln:
                 band = [t for m, teile in ebenen.get("markierungen", []) if m.get("kind") == "fahrbahn" for t in teile]
                 linie = [t for m, teile in ebenen.get("strassen", []) if m.get("kind") in KLASSE_M for t in teile]
                 self.zwischen[(x, y)] = (Gitter(band), Gitter(linie))
-            if len(self.zwischen) > 400:           # Speicher: älteste Kacheln vergessen
+            if len(self.zwischen) > 8:             # jede Kachel wird nur einmal gebraucht (siehe pruefen)
                 self.zwischen.pop(next(iter(self.zwischen)))
         return self.zwischen[(x, y)]
 
@@ -223,13 +223,18 @@ def proben(punkte):
 
 
 def pruefen(pfad_osm, pfad_kacheln):
-    """→ Ergebnis (dict) mit Zählern und den Wegen ohne Band."""
+    """→ Ergebnis (dict) mit Zählern und den Wegen ohne Band.
+
+    Zwei Durchgänge: Die OSM-Wege stehen nach ihrer Nummer, nicht nach dem Ort – würde jede Probe gleich die Kachel laden,
+    lüde der Lauf dieselben Kacheln tausendfach neu (für Berlin über zehn Minuten). Darum werden erst alle Proben gesammelt
+    und dann Kachel für Kachel ausgewertet."""
     import osmium
 
     kacheln = Kacheln(pfad_kacheln)
     z = {"wege": 0, "km": 0.0, "ohne_band": 0, "km_ohne_band": 0.0, "bau_wege": 0, "bau_ohne_band": 0,
          "zufahrten": 0, "ohne_linie": 0, "ausgenommen": 0, "km_ausgenommen": 0.0, "kurz": 0}
-    ohne = []
+    wege = []                    # je Weg: (id, Straßenart, Baustelle, Länge m, Zahl der Proben, mit_band)
+    je_kachel = {}               # (x, y) → [(Weg-Nummer, px, py, Radius in Einheiten)]
 
     class Leser(osmium.SimpleHandler):
         def way(self, w):
@@ -248,22 +253,41 @@ def pruefen(pfad_osm, pfad_kacheln):
                 z["km_ausgenommen"] += lang / 1000
                 return
             hw, bau = art
-            if hw == "service":                      # kein Band vorgesehen: nur die Linie der Ebene strassen
-                z["zufahrten"] += 1
-                if sum(1 for p in ps if kacheln.gedeckt(*p, mit_band=False)) * 2 < len(ps):
-                    z["ohne_linie"] += 1
-                return
-            z["wege"] += 1
-            z["km"] += lang / 1000
-            z["bau_wege"] += bau
-            if sum(1 for p in ps if kacheln.gedeckt(*p)) * 2 < len(ps):
-                z["ohne_band"] += 1
-                z["km_ohne_band"] += lang / 1000
-                z["bau_ohne_band"] += bau
-                ohne.append((w.id, hw, bau, round(lang)))
+            mit_band = hw != "service"               # Zufahrten: kein Band vorgesehen, nur die Linie der Ebene strassen
+            nr = len(wege)
+            wege.append((w.id, hw, bau, lang, len(ps), mit_band))
+            for lon, lat in ps:
+                fx, fy = kachel_xy(lon, lat, 16)
+                x, y = math.floor(fx), math.floor(fy)
+                einheit = 40075016.686 * math.cos(math.radians(lat)) / (1 << 16) / 4096
+                je_kachel.setdefault((x, y), []).append(
+                    (nr, round((fx - x) * 4096), round((fy - y) * 4096), TOLERANZ_M / einheit))
 
     Leser().apply_file(str(pfad_osm), locations=True, filters=[osmium.filter.KeyFilter("highway")])
+    gedeckt = [0] * len(wege)
+    for (x, y), proben_ in sorted(je_kachel.items()):
+        g = kacheln.gitter(x, y)
+        if g is None:
+            continue
+        for nr, px, py, r in proben_:
+            if (g[0] if wege[nr][5] else g[1]).nah((px, py), r):
+                gedeckt[nr] += 1
     kacheln.db.close()
+    ohne = []
+    for nr, (wid, hw, bau, lang, n, mit_band) in enumerate(wege):
+        gut = gedeckt[nr] * 2 >= n
+        if not mit_band:
+            z["zufahrten"] += 1
+            z["ohne_linie"] += 0 if gut else 1
+            continue
+        z["wege"] += 1
+        z["km"] += lang / 1000
+        z["bau_wege"] += bau
+        if not gut:
+            z["ohne_band"] += 1
+            z["km_ohne_band"] += lang / 1000
+            z["bau_ohne_band"] += bau
+            ohne.append((wid, hw, bau, round(lang)))
     z["anteil_wege"] = 100.0 * z["ohne_band"] / z["wege"] if z["wege"] else 0.0
     z["anteil_km"] = 100.0 * z["km_ohne_band"] / z["km"] if z["km"] else 0.0
     return z, ohne
