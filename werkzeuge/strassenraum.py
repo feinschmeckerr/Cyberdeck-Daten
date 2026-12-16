@@ -1107,10 +1107,12 @@ GABEL_GEGENUEBER = 55.0      # so weit darf die Straße von der genauen Gegenric
 GABEL_MAX_M = 60.0           # bis dahin muss die Nase beginnen (die Äste laufen weit genug auseinander)
 GABEL_MIN_M = 6.0            # kürzere Äste: keine Gabelung
 GABEL_SCHRITT_M = 1.0
-GABEL_INSEL_M = 12.0         # liegt eine Insel so nah an der Mittellinie der Gabel, ist es eine Kreuzung mit Querungshilfe, keine Gabel
+GABEL_INSEL_M = 6.0          # Länge des Achsenstücks ab dem Gabelknoten, das auf Inseln geprüft wird
+GABEL_INSEL_ABST_M = 4.0     # eine Insel näher als das an dieser Achse (Querungshilfe am Knoten): Kreuzung, keine Gabel. Weiter weg: Mittelinsel der Gabel, bleibt Gabel
 GABEL_BAULICH_M = 2.0        # ab so viel Abstand der Innenkanten ist die Trennung baulich (dunkler Mittelstreifen); darunter Doppellinie auf Fahrbahn
-GABEL_RAD_MIN_M = 25.0       # Radfahrstreifen auf kürzeren Gabelästen werden nicht gezeichnet
+GABEL_RAD_MIN_M = 30.0       # Radfahrstreifen auf Gabelästen unter 30 m, deren Ende nur Wegwechsel ist, werden nicht gezeichnet
 GABEL_SPITZE_M = 10.0        # so lang läuft die Spitze des dunklen Mittelstreifens aus
+GABEL_DOPPEL_MIN_BT = 7.0    # erst ab dieser Breite der Straße (m) trennt eine Doppellinie die Äste; ein 6-m-Weg hat je Ast einen Streifen und keine Linie
 GABEL_DOPPEL_M = 0.15        # Abstand jeder Linie der Doppellinie von der Mitte
 _GRUND = []                  # Zähler-Hilfe: Gründe, aus denen gabel_analyse keine Gabelung erkennt (wird in gabel_profile geleert)
 
@@ -1269,13 +1271,13 @@ def gabel_analyse(strasse, ast_a, ast_b):
         innen_ = [(m_[0] + (i[0] - m_[0]) * f, m_[1] + (i[1] - m_[1]) * f) for m_, i, f in liste]
         return aussen_ + innen_[::-1]
     # Mittellinie (Doppellinie) bis zum Beginn der dunklen Trennung
-    pfad = mitte_k[:(k2 if k2 is not None else n) + 1]
+    pfad = mitte_k[:(k2 if k2 is not None else n) + 1] if bt >= GABEL_DOPPEL_MIN_BT else []     # schmaler Weg: gar keine Linie
     # Einheitsvektoren nach außen: senkrecht zur Achse am Knoten, auf die Außenseite der Gabel
     def normale_aussen(d, aussen):
         nl = (-d[1], d[0])
         return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
     return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M,
-            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "fuell": [ring(fuell_a), ring(fuell_b)],
+            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
             "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
 
 
@@ -1328,7 +1330,7 @@ def gabel_profile(roh):
             continue
         # eine Insel (Querungshilfe) zwischen den Ästen: die Fahrbahn weitet sich um die Insel, das ist keine Gabel (F290, Kreuzung)
         (lon0_, lat0_), mx0_, my0_ = zwei[0][6]
-        if any(min(math.hypot((lo - lon0_) * mx0_ - mx, (la_ - lat0_) * my0_ - my) for mx, my in erg["mitte"]) < GABEL_INSEL_M
+        if any(min(math.hypot((lo - lon0_) * mx0_ - mx, (la_ - lat0_) * my0_ - my) for mx, my in erg["achse"][:int(GABEL_INSEL_M / GABEL_SCHRITT_M) + 1]) < GABEL_INSEL_ABST_M
                for ring in roh["inseln"] for lo, la_ in ring):
             zaehle("insel_zwischen_den_aesten")
             continue
@@ -1615,9 +1617,12 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
         breite = band_m(t)
         # Radfahrstreifen liegen außen neben dem Autoteil (F274); Seiten in Richtung des Wegs nach dem Wenden bei oneway=-1
         ex = {} if t.get("bau") else rad_seiten(t)
-        if ex and (e0 or e1) and s[-1] < GABEL_RAD_MIN_M:
-            # ein Gabelast, der kürzer ist als ein Radfahrstreifen sinnvoll wäre: der Streifen endet nach wenigen Metern in OSM
-            # (der Folgeweg trägt kein cycleway) – ein kurzer Stummel wäre ein Zeichenfehler, also weglassen (gezählt)
+        fern_ = refs0[-1] if e0 and not e1 else refs0[0] if e1 and not e0 else None
+        if ex and fern_ is not None and s[-1] < GABEL_RAD_MIN_M and fern_ not in echt and fern_ not in ampel_querung and fern_ not in zebra \
+                and not (knoten.get(fern_) and knoten[fern_][2].get("highway")):
+            # ein kurzer Gabelast, dessen Ende nur Wegwechsel ist (kein Knoten mit Kreuzung, Ampel oder Querung): der Streifen
+            # endet nach wenigen Metern, weil der Folgeweg kein cycleway trägt – ein Stummel, also weglassen (gezählt).
+            # Endet der Ast an einer Kreuzung, endet auch der Streifen dort und bleibt
             z["gabel_rad_kurz"] = z.get("gabel_rad_kurz", 0) + 1
             breite -= RAD_M * len(ex)
             ex = {}

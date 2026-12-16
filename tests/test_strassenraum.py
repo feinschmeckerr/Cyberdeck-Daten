@@ -775,6 +775,37 @@ class GabelungNase(unittest.TestCase):
         for ri in aeste:
             self.assertLessEqual(min(x for x, _y in ri), -0.5)
 
+    def kurzer_ast(self, mit_kreuzung):
+        rad = {"cycleway:both": "lane"}
+        wege = [weg({**self.T, **rad}, [(1, -100, 0), (2, 0, 0)]),
+                weg({**self.A, **rad}, [(2, 0, 0), (4, 20, 3)]),                  # kurzer Ast (20 m)
+                weg({**self.A, **rad}, [(5, 120, -20), (2, 0, 0)]),
+                weg(dict(self.A), [(4, 20, 3), (6, 80, 12)])]                    # Folgeweg ohne cycleway
+        if mit_kreuzung:
+            wege.append(weg({"highway": "residential"}, [(4, 20, 3), (7, 24, 60)]))
+        aus, z = sr.markierungen_bauen(roh(strassen=wege), {2})
+        ringe = [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "radstreifen"]
+        return [ri for ri in ringe if -3 < min(x for x, _y in ri) < 0 and 10 < max(x for x, _y in ri) < 16], z
+
+    def test_markierungen_enden_am_kurzen_ast_nur_mit_grund(self):
+        # endet der kurze Ast an einer Kreuzung, laufen Radstreifen bis dorthin (sie enden nicht am Gabelknoten) …
+        ringe, z = self.kurzer_ast(True)
+        self.assertTrue(ringe)
+        self.assertEqual(z.get("gabel_rad_kurz", 0), 0)
+        # … ist sein Ende nur Wegwechsel, wäre es ein Stummel und entfällt (gezählt)
+        ringe, z = self.kurzer_ast(False)
+        self.assertFalse(ringe)
+        self.assertGreaterEqual(z.get("gabel_rad_kurz", 0), 1)
+
+    def test_insel_am_knoten_macht_eine_kreuzung_weiter_weg_bleibt_die_gabel(self):
+        def mit_insel(y):
+            r = self.fork()
+            r["inseln"] = [[ort(x, y + dy) for x, dy in ((2, -1), (8, -1), (8, 1), (2, 1))]]
+            return sr.markierungen_bauen(r, {2})[1]
+        self.assertEqual(mit_insel(0)["gabeln"], 0)                      # Querungshilfe am Knoten: Kreuzung (F290)
+        self.assertEqual(mit_insel(0)["gabel_insel_zwischen_den_aesten"], 1)
+        self.assertEqual(mit_insel(30)["gabeln"], 1)                     # Mittelinsel erst weit hinter dem Knoten: bleibt Gabel
+
     def test_echte_kreuzungen_bleiben_wie_sie_waren(self):
         r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
                           weg({"highway": "primary", "lanes": "4"}, [(2, 0, 0), (3, 100, 0)]),
