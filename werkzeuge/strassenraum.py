@@ -1101,6 +1101,10 @@ def pfeil(spitze, u, art):
 #          Bildpunkt nur mit dieser Unsicherheit messbar (Unschärfe und Rauschen vergrößern sie, die Eichung verkleinert sie), Länge und
 #          Spitzenlänge sind sicher. Der Abbiegewinkel 38°/20° und die Form des Abbiegeasts bleiben ANNAHME (gebogene Pfeile lassen sich mit diesem
 #          Verfahren nicht anpassen). Der Rand des Abbiegeasts ist am Kachelraster (0,09 m bei Zoom 16) etwas gestuft.
+#          Stand D1c (16.12.2026): Spitzenbreite, Spitzenlänge und Schaftbreite sind GEMESSEN, ±0,1 m, NICHT BELEGT. Der Leitfaden zeigt in
+#          Anhang A2 (S. 31) eine Zeichnung der Pfeile, bemaßt ist dort nur die Länge 5,0 m. Aus der Zeichnung abgelesen (Annahme: maßstäblich,
+#          geeicht an den 5,0 m): Spitze 0,50 m breit und 1,96 m lang, Schaft 0,15 m unter der Spitze bis 0,27 m am Fuß – das deckt sich mit
+#          der Luftbildmessung, ist aber keine Maßzahl. Die RMS-1 selbst (FGSV 330/1, kostenpflichtig) liegt nicht vor.
 #   apple  kürzer und kräftiger wie in Apple Karten: Länge 3,4 m, Schaft 0,5 m, Spitze 1,4 m breit und 1,1 m lang (Schätzung
 #          nach dem Bildeindruck, keine Messung).
 # Die Flächen kommen als kind „pfeil-flaeche“ (ein Ring je Teil des Pfeils) in die Ebene markierungen; ein älterer Stil
@@ -1363,6 +1367,8 @@ SPERR_ABSTAND_M = 1.0        # G4: Abstand der Schrägstriche einer Sperrfläche
 SPERR_STRICHE_MIN = 4        # G4: mindestens so viele Schrägstriche (VLB RP 200, sekundär)
 SPERR_STRICH_MIN_M = 0.8     # G4: kürzere Strichstücke am Rand entfallen
 EINMUENDUNG_RAND_M = 3.0     # G9: die Mittellinie läuft durch die Einmündung; über deren Breite plus so viel (je Seite) wird Z 295 zur Leitlinie (RMS-1: Leitlinie im Knotenbereich 3 m/3 m, DVR-Leitfaden 2014, Anhang A2)
+#                              Luftbildabgleich D1c (16.12.2026, TrueDOP 2026): von 10 zufälligen Einmündungen ohne Schatten läuft die Leitlinie an 7
+#                              gestrichelt durch, an 1 ist sie unterbrochen, 2 Straßen haben gar keine Mittelmarkierung, durchgezogen ist keine.
 UNTERBR = ("unterbr",)       # Zusatz an rad: Breitstrich unterbrochen 0,5 m/0,5 m über eine Einmündung (G10, RMS-1 nach DVR-Leitfaden; der Stil strichelt)
 GABEL_STRICH_MIN_M = 1.5        # kürzere Strichstücke einer gestrichelten Linie am Knoten gelten als Fehler (Regel stummel)
 GABEL_INSEL_SUCHE_M = 60.0    # G3: eine Insel (OSM) zwischen den Ästen bis zu so weit vom Knoten bestimmt, wo die dunkle Trennung beginnt
