@@ -27,7 +27,10 @@ Git-Geschichte). Zwei Skripte:
   Erzeuger des App-Repos Cyberdeck (derselbe Code wie am Pi – er läuft aus einer Kopie des Zweigs, im App-Repo ändert
   sich nichts), danach die Werkzeuge dieses Repos (nur Datenaufbereitung, kein PiFlux-Code): `bahnhof.py` ergänzt
   `merkmale.sqlite` um Ebenen, Rolltreppen und Zugänge (Fassung 2), `gebaeudeteile.py` die Gebäudeteile in
-  `gebaeude.mbtiles` um Art, Etagen und layer (Fassung 4). Dann prüft `pruefen.py` jede Datei, `probe_bericht.py`
+  `gebaeude.mbtiles` um Art, Etagen und layer (Fassung 4), `strassennetz_zusatz.py` das Straßennetz um
+  Durchfahrtshöhe, Beleuchtung, Notfall-Zufahrten, Poller/Schranken und Tempolimit nach Uhrzeit (neue Spalten
+  `kanten_hoehe.u2`, `kanten_licht.u1`, `kanten_notfall.u1`, `kanten_limit_bedingt.u2`, `sperren.i4`; ältere Apps
+  übergehen sie). Dann prüft `pruefen.py` jede Datei, `probe_bericht.py`
   schreibt Abdeckung, Größen und die Gegenprobe der Kacheln nach `berichte/<land>.md`, `packen.py` packt nach
   `pakete/`. Länder und Zweig kommen aus `auftrag.txt`, wenn nichts angegeben ist.
 - `werkzeuge/release.sh` lädt `pakete/` als neues Release hoch – mit dem angemeldeten `gh`, ohne Token im Repo: prüft

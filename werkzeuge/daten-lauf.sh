@@ -263,6 +263,10 @@ land_bauen() {
     schritt "Suchindex" "$PY" tools/erzeugen/suchindex-erzeugen.py
     schritt "Tippfehler-Wörter" "$PY" tools/erzeugen/suchwoerter-erzeugen.py
     schritt "Straßennetz" "$PY" tools/erzeugen/strassennetz-erzeugen.py
+    # Paket N (15.12.): Durchfahrtshöhe, Beleuchtung, Notfall-Zufahrten, Sperren, Tempo nach Uhrzeit – aus denselben
+    # Rohdaten (ältere Apps übergehen die neuen Spalten)
+    schritt "Straßennetz-Zusatz (strassennetz_zusatz.py)" "$PY" "$WERKZEUGE/strassennetz_zusatz.py" \
+      "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassennetz
     schritt "Merkmale" "$PY" tools/erzeugen/merkmale-erzeugen.py
     lauf cp kartendaten/merkmale.sqlite "$arbeit/vorher/" || exit 1
     schritt "Merkmale für Bahnhöfe (bahnhof.py)" "$PY" "$WERKZEUGE/bahnhof.py" kartendaten/merkmale.sqlite \
