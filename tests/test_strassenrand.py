@@ -171,6 +171,40 @@ class Baeume(unittest.TestCase):
             self.assertEqual((fehler, hinweise), ([], []))
 
 
+
+class RandEndetImFremdenBand(unittest.TestCase):
+    """D1c (F295-5): eine Randlinie läuft nicht schräg über eine Einmündung – sie endet, wo sie im Band einer anderen Fahrbahn liegt."""
+
+    MY, MX = rd.meter_je_grad(52.5)
+
+    def ort(self, x, y):
+        return (13.0 + x / self.MX, 52.5 + y / self.MY)
+
+    def weg(self, tags, punkte):
+        return (tags, [k for k, _x, _y in punkte], [self.ort(x, y) for _k, x, y in punkte])
+
+    def baender(self, *wege):
+        return rd.Baender(list(wege))
+
+    def test_schraeg_einmuendende_strasse_kappt_den_rand(self):
+        haupt = self.weg({"highway": "secondary", "lanes": "2"}, [(1, -100, 0), (2, 0, 0), (3, 100, 0)])
+        neben = self.weg({"highway": "residential"}, [(2, 0, 0), (4, -30, 30)])            # mündet unter 45° ein
+        b = self.baender(haupt, neben)
+        rand = [self.ort(-60, 4.6), self.ort(-12, 4.6)]                                    # Nordrand, endet 12 m vor dem Knoten
+        st = b.frei(rand, (1, 3, 3))
+        self.assertEqual(len(st), 1)
+        ende_x = (st[0][-1][0] - 13.0) * self.MX
+        self.assertLess(ende_x, -7.0)                                                      # vorher bis −12 m: quer über die Einmündung
+        self.assertGreater(ende_x, -20.0)
+
+    def test_gleichlaufende_fahrbahn_und_eigener_weg_kappen_nicht(self):
+        a = self.weg({"highway": "primary", "lanes": "2", "oneway": "yes"}, [(1, -100, 0), (2, 100, 0)])
+        g = self.weg({"highway": "primary", "lanes": "2", "oneway": "yes"}, [(3, 100, 5), (4, -100, 5)])     # Gegenrichtung, 5 m daneben
+        b = self.baender(a, g)
+        rand = [self.ort(-60, 3.85), self.ort(60, 3.85)]
+        self.assertIs(b.frei(rand, (1, 2, 2))[0], rand)
+
+
 if __name__ == "__main__":
     unittest.main()
 

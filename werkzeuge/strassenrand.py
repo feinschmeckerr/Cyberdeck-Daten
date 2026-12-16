@@ -52,6 +52,9 @@ RAND_AUSSEN_M = 0.6          # Linie knapp neben dem Fahrbahnband (Bordstein), n
 ECKE_M = 3.0                 # Eckausrundung: so weit über den Rand der querenden Fahrbahn hinaus endet die Linie
 RAND_KREUZUNG_MIN_M = 5.0    # § 12 StVO: 5 m vor und hinter Kreuzungen ohnehin kein Parken
 RAND_MIN_M = 2.0             # kürzere Reste fallen weg
+RAND_IM_BAND_M = 0.5         # D1c (F295): so tief im Band einer anderen Fahrbahn gilt der Rand als „in der Einmündung“
+RAND_PROBE_M = 1.0           # Abstand der Proben entlang der Randlinie
+RAND_REST_M = 6.0            # kürzere Reste einer gekappten Randlinie fallen weg (Stummel zwischen Einmündung und Knoten)
 SCHILD_AUSSEN_M = 1.8        # Abstand der Schilder vom Fahrbahnrand
 AUTOSTRASSEN = set(KLASSE_M) - {"service"}
 ARTEN = {"no_stopping": "halten", "no_parking": "parken", "loading_only": "laden",
@@ -203,6 +206,80 @@ def auf_bruecke(tags):
     return tags.get("bridge") not in (None, "no") and tags.get("tunnel") in (None, "no")
 
 
+class Baender:
+    """D1c (F295): die Bänder aller Fahrbahnen als Gitter. Eine Randlinie endet, wo sie im Band einer anderen Fahrbahn liegt – an
+    Einmündungen mit weitem Bogen und an spitz einmündenden Straßen lief sie sonst schräg über die Einmündung (der feste Abstand vom
+    Knoten reicht dort nicht). Wege mit placement und Gabeläste fehlen im Gitter: ihr Band liegt nicht auf dem Weg."""
+    ZELLE_M = 40.0
+
+    def __init__(self, wege, ausser=()):
+        self.zellen = {}
+        self.my = self.mx = None
+        for nr, (tags, refs, orte) in enumerate(wege):
+            if tags.get("highway") not in AUTOSTRASSEN or placement_lage(tags) is not None or len(refs) < 2:
+                continue
+            if (refs[0], refs[1]) in ausser or (refs[-1], refs[-2]) in ausser:
+                continue
+            if self.mx is None:
+                self.my, self.mx = meter_je_grad(orte[0][1])
+            halb = band_m(tags) / 2
+            schluessel = (refs[0], refs[-1], len(refs))
+            for (lo0, la0), (lo1, la1) in zip(orte, orte[1:]):
+                x0, y0, x1, y1 = lo0 * self.mx, la0 * self.my, lo1 * self.mx, la1 * self.my
+                rand = halb + 1.0
+                for cx in range(int(math.floor((min(x0, x1) - rand) / self.ZELLE_M)), int(math.floor((max(x0, x1) + rand) / self.ZELLE_M)) + 1):
+                    for cy in range(int(math.floor((min(y0, y1) - rand) / self.ZELLE_M)), int(math.floor((max(y0, y1) + rand) / self.ZELLE_M)) + 1):
+                        self.zellen.setdefault((cx, cy), []).append((x0, y0, x1, y1, halb, schluessel))
+
+    def fremd(self, lon, lat, eigen, u):
+        """Liegt der Punkt mindestens RAND_IM_BAND_M tief im Band einer Fahrbahn, die nicht der Weg `eigen` ist und mehr als 30° schräg zur
+        Richtung u der Randlinie läuft? Gleichlaufende Fahrbahnen (getrennte Richtungen dicht nebeneinander) zählen nicht."""
+        if self.mx is None:
+            return False
+        x, y = lon * self.mx, lat * self.my
+        for x0, y0, x1, y1, halb, schluessel in self.zellen.get((int(math.floor(x / self.ZELLE_M)), int(math.floor(y / self.ZELLE_M))), ()):
+            if schluessel == eigen:
+                continue
+            dx, dy = x1 - x0, y1 - y0
+            l2 = dx * dx + dy * dy
+            if l2 < 1e-4:
+                continue
+            t = ((x - x0) * dx + (y - y0) * dy) / l2
+            ln = math.sqrt(l2)
+            if 0.0 <= t <= 1.0 and abs((x - x0) * dy - (y - y0) * dx) / ln < halb - RAND_IM_BAND_M and abs(u[0] * dx + u[1] * dy) / ln < 0.87:
+                return True
+        return False
+
+    def frei(self, linie, eigen):
+        """Linie (Längen-/Breitengrad) → Stücke außerhalb fremder Bänder, Proben alle RAND_PROBE_M."""
+        if self.mx is None or len(linie) < 2:
+            return [linie]
+        proben = []
+        for (lo0, la0), (lo1, la1) in zip(linie, linie[1:]):
+            lang = math.hypot((lo1 - lo0) * self.mx, (la1 - la0) * self.my)
+            if lang < 1e-6:
+                continue
+            u = ((lo1 - lo0) * self.mx / lang, (la1 - la0) * self.my / lang)
+            n = max(1, int(math.ceil(lang / RAND_PROBE_M)))
+            for j in range(0 if not proben else 1, n + 1):
+                proben.append((lo0 + (lo1 - lo0) * j / n, la0 + (la1 - la0) * j / n, u))
+        stuecke, lauf = [], []
+        gekappt = False
+        for lo, la, u in proben:
+            if self.fremd(lo, la, eigen, u):
+                gekappt = True
+                if len(lauf) >= 2:
+                    stuecke.append(lauf)
+                lauf = []
+            else:
+                lauf.append((lo, la))
+        if len(lauf) >= 2:
+            stuecke.append(lauf)
+        if not gekappt:
+            return [linie]                           # nichts gekappt: die Linie bleibt, wie sie war
+        return stuecke
+
+
 def lesen(pfad, geteilt=None):
     """OSM → (rand, punkte, zaehler). rand: [(merkmale, [(lon, lat), …])], punkte: [(merkmale, (lon, lat))]."""
     import osmium
@@ -233,6 +310,7 @@ def lesen(pfad, geteilt=None):
     if geteilt is None:
         geteilt = geteilte_knoten(pfad)
     plan = PlacementPlan(roh_["strassen"] + roh_["zufahrten"], geteilt)
+    baender = Baender(roh_["strassen"], {k for k in (gabel or {}) if isinstance(k, tuple) and len(k) == 2 and isinstance(k[0], int)})
     del roh_
 
     fest_knoten = set()
@@ -345,8 +423,18 @@ def lesen(pfad, geteilt=None):
                     if bruecke:
                         m["bruecke"] = 1
                         z["bruecke"] = z.get("bruecke", 0) + 1
-                    rand.append((m, global_(versetzen(teil, d), bezug)))
-                    z["linien"] += 1
+                    ganz = global_(versetzen(teil, d), bezug)
+                    stuecke = baender.frei(ganz, (lage[0][0], lage[-1][0], len(lage)))
+                    gekappt = len(stuecke) != 1 or stuecke[0] is not ganz
+                    if gekappt:
+                        z["im_fremden_band_gekappt"] = z.get("im_fremden_band_gekappt", 0) + 1
+                    for st in stuecke:
+                        my_, mx_ = meter_je_grad(st[0][1])
+                        if sum(math.hypot((q1[0] - q0[0]) * mx_, (q1[1] - q0[1]) * my_) for q0, q1 in zip(st, st[1:])) < (RAND_REST_M if gekappt else RAND_MIN_M):
+                            z["zu_kurz"] += 1
+                            continue
+                        rand.append((dict(m), st))
+                        z["linien"] += 1
 
     Leser().apply_file(str(pfad), locations=True,
                        filters=[osmium.filter.KeyFilter("highway", "traffic_sign", "traffic_sign:forward",
