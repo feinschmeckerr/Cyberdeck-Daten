@@ -203,7 +203,7 @@ def auf_bruecke(tags):
     return tags.get("bridge") not in (None, "no") and tags.get("tunnel") in (None, "no")
 
 
-def lesen(pfad, geteilt=None):
+def lesen(pfad, geteilt=None, gabel_ohne=frozenset()):
     """OSM → (rand, punkte, zaehler). rand: [(merkmale, [(lon, lat), …])], punkte: [(merkmale, (lon, lat))]."""
     import osmium
     from strassenraum import geteilte_knoten
@@ -213,7 +213,7 @@ def lesen(pfad, geteilt=None):
          "stopp": 0, "vorfahrt": 0, "zebra": 0, "versetzt": 0}
 
     bandbreite = band_m                  # dieselbe Breite wie das Fahrbahnband (mit Radfahrstreifen, F274)
-    gabel = gabel_profile(sammeln(pfad))  # Gabelungen (F275 neu): die Äste liegen dort, wo das Band liegt
+    gabel = gabel_profile(sammeln(pfad), gabel_ohne)  # Gabelungen (F275 neu): die Äste liegen dort, wo das Band liegt (außer Rückfall-Gabeln)
 
     class Zaehler(osmium.SimpleHandler):
         def way(self, w):
@@ -458,7 +458,15 @@ def main():
     if len(argumente) != 2:
         sys.exit(__doc__)
     anfang = time.time()
-    rand, punkte, zaehler = lesen(argumente[0])
+    ohne = frozenset()
+    for a in sys.argv[1:]:
+        if a.startswith("--gabel-rueckfall="):        # strassenraum.mbtiles desselben Laufs: Gabelungen, die dort auf den Trichter zurückgefallen sind
+            db = sqlite3.connect(a.split("=", 1)[1])
+            w = db.execute("SELECT value FROM metadata WHERE name = 'z_m_gabel_rueckfall_knoten'").fetchone()
+            db.close()
+            ohne = frozenset(int(k) for k in (w[0] if w else "").split(",") if k)
+    rand, punkte, zaehler = lesen(argumente[0], gabel_ohne=ohne)
+    zaehler["gabel_rueckfall"] = len(ohne)
     meta = schreiben(argumente[1], rand, punkte, zaehler, argumente[0])
     groesse = Path(argumente[1]).stat().st_size
     print(f"  Straßenrand: {meta['rand']} Linien (halten {meta['halten']}, parken {meta['parken']}, laden {meta['laden']}), "

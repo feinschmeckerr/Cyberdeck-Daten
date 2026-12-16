@@ -1114,6 +1114,103 @@ def knoten_faecher(arme_):
     return aus
 
 
+# ---------- Rückfall (Version D0): Trichter statt Gabelung, für Gabelungen, die die Prüfung nicht bestehen ----------
+TRICHTER_MAX_M = 40.0        # der Trichter reicht höchstens so weit (bis die Bänder der Äste sich trennen)
+
+
+def gabel_trichter(strasse, ast_a, ast_b):
+    """Trichter (Ring in lokalen Metern, Knoten bei (0, 0)) zwischen einer Straße mit Gegenverkehr und ihren zwei
+    Richtungsfahrbahnen. Jeder Arm: (Linie vom Knoten weg [(x, y), …], Bandbreite). None, wenn es keine Gabelung ist:
+    die Äste müssen weniger als GABEL_WINKEL auseinanderlaufen und die Straße ihnen (bis auf GABEL_GEGENUEBER) gegenüberliegen."""
+    (pt, bt), (pa, ba), (pb, bb) = strasse, ast_a, ast_b
+    pa, pb, pt = _ohne_doppelte_xy(pa), _ohne_doppelte_xy(pb), _ohne_doppelte_xy(pt)
+    la, lb, lt = laengen(pa), laengen(pb), laengen(pt)
+    if len(pa) < 2 or len(pb) < 2 or len(pt) < 2 or min(la[-1], lb[-1]) < GABEL_MIN_M or lt[-1] < 1.0:
+        return None
+
+    def bei(pfad, s, wo):
+        return punkt_bei(pfad, s, min(max(wo, 0.0), s[-1] - 1e-7))
+
+    def richtung_bei(pfad, s, wo, halb=1.5):
+        a, b = bei(pfad, s, wo - halb), bei(pfad, s, wo + halb)
+        return _unit((b[0][0] - a[0][0], b[0][1] - a[0][1])) if a and b else None
+
+    da, db = richtung_bei(pa, la, 4.0, 4.0), richtung_bei(pb, lb, 4.0, 4.0)       # Sehne über die ersten 8 m
+    d_t = richtung_bei(pt, lt, 0.0, 6.0)
+    if da is None or db is None or d_t is None:
+        return None
+    if math.degrees(math.acos(max(-1.0, min(1.0, da[0] * db[0] + da[1] * db[1])))) >= GABEL_WINKEL:
+        return None
+    mitte = _unit((da[0] + db[0], da[1] + db[1]))
+    if mitte is None or d_t[0] * mitte[0] + d_t[1] * mitte[1] > -math.cos(math.radians(GABEL_GEGENUEBER)):
+        return None
+    # Stelle, an der sich die Bänder der Äste trennen (Achsabstand ≥ halbe Breitensumme), höchstens TRICHTER_MAX_M
+    grenze = min(TRICHTER_MAX_M, la[-1], lb[-1])
+    ziel = (ba + bb) / 2
+    s_trenn, wo = grenze, 2.0
+    while wo <= grenze:
+        x, y = bei(pa, la, wo)[0], bei(pb, lb, wo)[0]
+        if math.hypot(x[0] - y[0], x[1] - y[1]) >= ziel:
+            s_trenn = wo
+            break
+        wo += 1.0
+    ka, kb = bei(pa, la, s_trenn), bei(pb, lb, s_trenn)
+    ta, tb = richtung_bei(pa, la, s_trenn), richtung_bei(pb, lb, s_trenn)
+    if ka is None or kb is None or ta is None or tb is None:
+        return None
+    # links/rechts in Fahrtrichtung der Straße in die Äste hinein (mitte)
+    links = (-mitte[1], mitte[0])
+    if (ka[0][0] - kb[0][0]) * links[0] + (ka[0][1] - kb[0][1]) * links[1] < 0:
+        ast_l, ast_r = (pb, lb, bb), (pa, la, ba)
+    else:
+        ast_l, ast_r = (pa, la, ba), (pb, lb, bb)
+    # Rand der Straße am Knoten: quer zu ihrer letzten Strecke (so endet ihr Band)
+    quer = (-d_t[1], d_t[0])
+    if quer[0] * links[0] + quer[1] * links[1] < 0:
+        quer = (-quer[0], -quer[1])
+    weiter = (-d_t[0], -d_t[1])                                     # die Straße läuft in die Gabel hinein weiter
+
+    def aussen(ast, seite, wo):
+        """Außenkante des Asts bei Länge wo (seite +1 links, −1 rechts)."""
+        pfad, ls, b = ast
+        pkt, t = bei(pfad, ls, wo), richtung_bei(pfad, ls, wo)
+        return (pkt[0][0] - seite * t[1] * b / 2, pkt[0][1] + seite * t[0] * b / 2), pkt[0], t
+
+    n = max(3, int(math.ceil(s_trenn / 1.5)))
+    kante_l, kante_r, innen = [], [], None
+    for j in range(n + 1):
+        wo = s_trenn * j / n
+        u = j / n
+        w = u * u * (3 - 2 * u)                                    # sanfter Übergang: Tangente der Straße → Tangente der Äste
+        for seite, ast, vorn, ziel in ((1, ast_l, (quer[0] * bt / 2, quer[1] * bt / 2), kante_l),
+                                       (-1, ast_r, (-quer[0] * bt / 2, -quer[1] * bt / 2), kante_r)):
+            e_ast, _p, _t = aussen(ast, seite, wo)
+            e_str = (vorn[0] + weiter[0] * wo, vorn[1] + weiter[1] * wo)
+            ziel.append(((1 - w) * e_str[0] + w * e_ast[0], (1 - w) * e_str[1] + w * e_ast[1]))
+    # Innenpunkt: wo sich die inneren Kanten der Äste bei s_trenn berühren
+    (el, pl_, tl_), (er, pr_, tr_) = aussen(ast_l, -1, s_trenn), aussen(ast_r, 1, s_trenn)
+    innen = ((el[0] + er[0]) / 2, (el[1] + er[1]) / 2)
+    return kante_l + [innen] + kante_r[::-1]
+
+
+class _Gitter:
+    """Wegstücke aller Fahrbahnen nach Zellen (etwa 55 m): „liegt dieser Punkt im Band einer anderen Fahrbahn?“"""
+    ZB, ZL, RAND_B, RAND_L = 0.0005, 0.0008, 0.00015, 0.00024
+
+    def __init__(self):
+        self.zellen = {}
+
+    def aufnehmen(self, weg, linie):
+        for k in range(len(linie) - 1):
+            (x0, y0), (x1, y1) = linie[k], linie[k + 1]
+            for cx in range(int(math.floor((min(x0, x1) - self.RAND_L) / self.ZL)), int(math.floor((max(x0, x1) + self.RAND_L) / self.ZL)) + 1):
+                for cy in range(int(math.floor((min(y0, y1) - self.RAND_B) / self.ZB)), int(math.floor((max(y0, y1) + self.RAND_B) / self.ZB)) + 1):
+                    self.zellen.setdefault((cx, cy), []).append((weg, x0, y0, x1, y1))
+
+    def bei(self, lon, lat):
+        return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
+
+
 # ---------- F275 (16.12.2026, neu gefasst): Gabelung – die Fahrbahn läuft durch, zwischen den Richtungsfahrbahnen öffnet sich eine Nase ----------
 # Wo eine Straße mit Gegenverkehr (ungeteilt, Band bt) in zwei Einbahn-Äste (Richtungsfahrbahnen) übergeht, gibt es keine
 # Kreuzungsfläche und keinen Trichter. Die beiden Äste beginnen am Knoten Seite an Seite, jeder halb so breit wie die Straße
@@ -1134,6 +1231,7 @@ GABEL_RAD_MIN_M = 30.0       # Radfahrstreifen auf Gabelästen unter 30 m, deren
 GABEL_SPITZE_M = 10.0        # so lang läuft die Spitze des dunklen Mittelstreifens aus
 GABEL_DOPPEL_MIN_BT = 7.0    # erst ab dieser Breite der Straße (m) trennt eine Doppellinie die Äste; ein 6-m-Weg hat je Ast einen Streifen und keine Linie
 GABEL_DOPPEL_MIN_LAENGE_M = 12.0   # kürzere Stücke Doppellinie zwischen den Ästen entfallen
+GABEL_FUELL_UEBER_M = 0.3    # die Füllung zwischen den Ästen reicht so weit in deren Band hinein (sonst zeigt sich an der Naht ein dunkler Strich)
 GABEL_DOPPEL_M = 0.15        # Abstand jeder Linie der Doppellinie von der Mitte
 _GRUND = []                  # Zähler-Hilfe: Gründe, aus denen gabel_analyse keine Gabelung erkennt (wird in gabel_profile geleert)
 
@@ -1288,11 +1386,20 @@ def gabel_analyse(strasse, ast_a, ast_b):
         fuell_b.append((mitte_k[k], innen_b[k], f))
 
     def ring(liste):
-        aussen_ = [(i[0], i[1]) for _m, i, _f in liste]
-        innen_ = [(m_[0] + (i[0] - m_[0]) * f, m_[1] + (i[1] - m_[1]) * f) for m_, i, f in liste]
+        aussen_ = []
+        for m_, i, _f in liste:                                  # Außenkante der Füllung ein Stück in das Band der Äste hinein: keine Naht
+            d_ = math.hypot(i[0] - m_[0], i[1] - m_[1])
+            e_ = GABEL_FUELL_UEBER_M / d_ if d_ > 1e-6 else 0.0
+            aussen_.append((i[0] + (i[0] - m_[0]) * e_, i[1] + (i[1] - m_[1]) * e_))
+        innen_ = []
+        for m_, i, f in liste:                                   # die beiden Hälften überlappen sich an der Mitte (sonst bleibt dort eine Haarlinie)
+            d_ = math.hypot(i[0] - m_[0], i[1] - m_[1])
+            e_ = (1.0 - f) * GABEL_FUELL_UEBER_M / d_ if d_ > 1e-6 else 0.0
+            innen_.append((m_[0] + (i[0] - m_[0]) * (f - e_), m_[1] + (i[1] - m_[1]) * (f - e_)))
         return aussen_ + innen_[::-1]
     # Mittellinie (Doppellinie) bis zum Beginn der dunklen Trennung
-    pfad = mitte_k[:(k2 if k2 is not None else n) + 1] if bt >= GABEL_DOPPEL_MIN_BT else []     # schmaler Weg: gar keine Linie
+    # (nur wo die dunkle Trennung wirklich beginnt: bleiben die Äste bis zu ihrem Ende dicht beieinander, trennt sie keine Doppellinie)
+    pfad = mitte_k[:k2 + 1] if bt >= GABEL_DOPPEL_MIN_BT and k2 is not None else []     # schmaler Weg: gar keine Linie
     # ein kurzes Stück Doppellinie wirkt wie ein Zeichenfehler: unter GABEL_DOPPEL_MIN_LAENGE_M gar keine (gezählt über "doppellinie_kurz")
     kurz = bool(pfad) and (len(pfad) - 1) * GABEL_SCHRITT_M < GABEL_DOPPEL_MIN_LAENGE_M
     if kurz:
@@ -1305,12 +1412,14 @@ def gabel_analyse(strasse, ast_a, ast_b):
     def normale_aussen(d, aussen):
         nl = (-d[1], d[0])
         return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
-    return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M,
+    k_keil = k2 if k2 is not None else n                    # bis hierhin ist die Fläche zwischen den Innenkanten durchgehend Fahrbahn
+    keil = innen_a[:k_keil + 1] + innen_b[:k_keil + 1][::-1]
+    return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M, "keil": keil,
             "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "doppellinie_kurz": kurz, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
             "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
 
 
-def gabel_profile(roh):
+def gabel_profile(roh, ohne=frozenset()):
     """Alle Gabelungen aus den gesammelten Wegen: {(Knoten, Nachbarknoten des Wegs): Eintrag}. Eintrag: {"anfang": Weg beginnt am Knoten,
     "vorz": +1/−1 (Außenseite rechts/links der Wegrichtung), "m": [...], "w": [...], "s_nase": …, "s_ende": …, "h0": …, "knoten": …}.
     Dazu je Knoten ("mitte", Knoten) → (Linie in Längen-/Breitengrad, Art der Mittellinie)."""
@@ -1330,6 +1439,8 @@ def gabel_profile(roh):
     for knoten, liste in enden.items():
         if len(liste) != 3 or knoten in mitten:
             continue
+        if knoten in ohne:
+            continue                          # bei der Prüfung durchgefallen: Rückfall auf die Darstellung vor F275 (Trichter)
         zaehle("knoten_mit_3_wegen")
         arme = []
         for i, anfang in liste:
@@ -1381,6 +1492,7 @@ def gabel_profile(roh):
         aus[("mitte", knoten)] = ([[(lon0 + x / mx_, lat0 + y / my_) for x, y in versetzen(erg["mitte"], dv)]
                                    for dv in (-GABEL_DOPPEL_M, GABEL_DOPPEL_M)] if len(erg["mitte"]) >= 2 else [], "mitte-voll")
         aus[("fuell", knoten)] = [[(lon0 + x / mx_, lat0 + y / my_) for x, y in ring_] for ring_ in erg["fuell"]]
+        aus[("pruef", knoten)] = {"keil": [(lon0 + x / mx_, lat0 + y / my_) for x, y in erg["keil"]], "laenge": erg["s_ende"]}
     aus[("stat", 0)] = stat
     return aus
 
@@ -1549,7 +1661,281 @@ class _Gitter:
         return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
 
 
-def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
+# ---------- F275: Prüfung jeder Gabelung am fertigen Ergebnis (16.12.2026) ----------
+# Jede Gabelung wird nach dem Bau einzeln geprüft. Fällt sie bei einer Regel durch, nimmt der Lauf für genau diese Gabelung die
+# Darstellung vor F275 (Trichter und Kreuzungsbehandlung, Version D0) und zählt den Rückfall je Regel (gabel_rueckfall_<regel>).
+GABEL_PRUEF_R_M = 45.0       # Umkreis um den Gabelknoten, in dem geprüft wird
+GABEL_ZELLE_M = 0.1          # Rasterzelle der Lückenprüfung
+GABEL_LUECKE_M2 = 0.15       # so viel unbedeckte Fläche in der Fläche zwischen den Ästen gilt als dunkle Lücke
+GABEL_NAHT_LAENGE_M = 0.8    # so lange Naht ohne Überlappung zwischen zwei Flächen (Haarlinie in der Darstellung) im Umfeld der Gabelung
+GABEL_KREUZUNG_PUFFER_M = 3.0   # die Kreuzungsfläche reicht so weit über die halbe Breite hinaus (Fächer, Keile)
+GABEL_STUFE_M = 0.5          # größere Stufe in der Außenkante zwischen zwei aneinanderstoßenden Bändern
+GABEL_SCHRAEG_GRAD = 20.0    # Längslinien weichen höchstens so weit von der Achse des Bands ab, in dem sie liegen
+GABEL_LAENGS = ("leit", "mitte", "mitte-voll", "rad")
+GABEL_REGELN = ("kreuzung", "kreuzungsflaeche", "insel", "ausserhalb", "luecke", "naht", "stufe", "schraeg")
+
+
+_BEFUND = {}                 # Hilfe zur Fehlersuche: Knoten → (Regel, Einzelheiten) der letzten Prüfung
+
+
+def _schnitt_xy(p, q, r, s_, min_sin=0.035):
+    d1, d2 = (q[0] - p[0], q[1] - p[1]), (s_[0] - r[0], s_[1] - r[1])
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-12:
+        return False
+    t = ((r[0] - p[0]) * d2[1] - (r[1] - p[1]) * d2[0]) / den
+    u = ((r[0] - p[0]) * d1[1] - (r[1] - p[1]) * d1[0]) / den
+    if not (0.02 < t < 0.98 and 0.02 < u < 0.98):
+        return False
+    return abs(den) / (math.hypot(*d1) * math.hypot(*d2)) > min_sin
+
+
+def _malen(zeilen, ring, z, x0, y0):
+    """Füllt den Ring (lokale Meter) in das Raster: zeilen[j] ist ein bytearray, Zellmitte bei (i + 0,5; j + 0,5)·z."""
+    n, w, m = len(zeilen), len(zeilen[0]), len(ring)
+    ys = [(q[1] - y0) / z for q in ring]
+    for j in range(max(0, int(math.floor(min(ys) - 0.5))), min(n - 1, int(math.ceil(max(ys) - 0.5))) + 1):
+        yc = j + 0.5
+        xs = []
+        for a in range(m):
+            (xa, ya), (xb, yb) = ring[a], ring[(a + 1) % m]
+            ya_, yb_ = (ya - y0) / z, (yb - y0) / z
+            if (ya_ <= yc) != (yb_ <= yc):
+                xs.append((xa + (xb - xa) * (yc - ya_) / (yb_ - ya_) - x0) / z)
+        xs.sort()
+        for k in range(0, len(xs) - 1, 2):
+            i0, i1 = max(0, int(math.ceil(xs[k] - 0.5))), min(w - 1, int(math.floor(xs[k + 1] - 0.5)))
+            if i1 >= i0:
+                zeilen[j][i0:i1 + 1] = b"\x01" * (i1 - i0 + 1)
+
+
+def _malen_zaehlen(zahl, besitzer, ring, pid, z, x0, y0):
+    """Wie _malen, zählt aber je Zelle, wie viele Flächen sie decken (zahl, bytearray je Zeile), und merkt sich bei genau einer Fläche
+    deren Nummer (besitzer, Liste je Zeile; bei mehreren −1)."""
+    n, w, m = len(zahl), len(zahl[0]), len(ring)
+    ys = [(q[1] - y0) / z for q in ring]
+    for j in range(max(0, int(math.floor(min(ys) - 0.5))), min(n - 1, int(math.ceil(max(ys) - 0.5))) + 1):
+        yc = j + 0.5
+        xs = []
+        for a in range(m):
+            (xa, ya), (xb, yb) = ring[a], ring[(a + 1) % m]
+            ya_, yb_ = (ya - y0) / z, (yb - y0) / z
+            if (ya_ <= yc) != (yb_ <= yc):
+                xs.append((xa + (xb - xa) * (yc - ya_) / (yb_ - ya_) - x0) / z)
+        xs.sort()
+        zj, bj = zahl[j], besitzer[j]
+        for k in range(0, len(xs) - 1, 2):
+            for i in range(max(0, int(math.ceil(xs[k] - 0.5))), min(w - 1, int(math.floor(xs[k + 1] - 0.5))) + 1):
+                if zj[i] == 0:
+                    bj[i] = pid
+                elif bj[i] != pid:
+                    bj[i] = -1
+                if zj[i] < 255:
+                    zj[i] += 1
+
+
+def _band_ring(p, q, halb):
+    d = _unit((q[0] - p[0], q[1] - p[1]))
+    if d is None:
+        return None
+    n = (-d[1] * halb, d[0] * halb)
+    return [(p[0] + n[0], p[1] + n[1]), (q[0] + n[0], q[1] + n[1]), (q[0] - n[0], q[1] - n[1]), (p[0] - n[0], p[1] - n[1])]
+
+
+def _dicht(q, schritt):
+    """Linie mit Stützpunkten höchstens alle `schritt` Meter (für Prüfungen entlang der Linie)."""
+    aus = [q[0]]
+    for a, b in zip(q, q[1:]):
+        n = max(1, int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / schritt)))
+        aus += [(a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n) for j in range(1, n + 1)]
+    return aus
+
+
+def gabel_pruefen(aus, gabel_info, orte, kreuzungen, insel_sperre):
+    """Prüft jede Gabelung am fertigen Ergebnis `aus` ([(kind, [(lon, lat), …], extra)]). → {Knoten: erste durchgefallene Regel}.
+    orte: Knoten → (lon, lat); kreuzungen: [(lon, lat, Radius m)] der echten Kreuzungen. Regeln (GABEL_REGELN):
+    kreuzung (zwei Längslinien schneiden sich), kreuzungsflaeche (Doppellinie in einer Kreuzungsfläche), insel (Doppellinie auf einer
+    Insel), ausserhalb (Doppellinie neben jedem Band), luecke (dunkle Lücke in der Fläche zwischen den Ästen), naht (Haarlinie:
+    zwei Flächen stoßen ohne Überlappung aneinander), stufe (Stufe über
+    GABEL_STUFE_M in der Außenkante), schraeg (Längslinie mehr als GABEL_SCHRAEG_GRAD schräg zur Achse des Bands, in dem sie liegt)."""
+    zx, zy = 0.0008, 0.0005
+    gitter = {}
+    for i, (kind, pts, extra) in enumerate(aus):
+        if kind in GABEL_LAENGS or kind in ("fahrbahn", "platz"):
+            for cx in range(int(min(p[0] for p in pts) / zx), int(max(p[0] for p in pts) / zx) + 1):
+                for cy in range(int(min(p[1] for p in pts) / zy), int(max(p[1] for p in pts) / zy) + 1):
+                    gitter.setdefault((cx, cy), []).append(i)
+    fehler = {}
+    for knoten, (lon0, lat0) in orte.items():
+        pr = gabel_info.get(("pruef", knoten))
+        if pr is None:
+            continue
+        my_, mx_ = meter_je_grad(lat0)
+        r_m = GABEL_PRUEF_R_M
+        dlon, dlat = r_m / mx_, r_m / my_
+        kand = set()
+        for cx in range(int((lon0 - dlon) / zx), int((lon0 + dlon) / zx) + 1):
+            for cy in range(int((lat0 - dlat) / zy), int((lat0 + dlat) / zy) + 1):
+                kand.update(gitter.get((cx, cy), ()))
+
+        def lok(pts, lon0=lon0, lat0=lat0, mx_=mx_, my_=my_):
+            return [((lo - lon0) * mx_, (la - lat0) * my_) for lo, la in pts]
+        lang, baender, platz = [], [], []
+        for i in kand:
+            kind, pts, extra = aus[i]
+            q = lok(pts)
+            if max(a[0] for a in q) < -r_m or min(a[0] for a in q) > r_m or max(a[1] for a in q) < -r_m or min(a[1] for a in q) > r_m:
+                continue
+            if kind in GABEL_LAENGS and len(q) >= 2:
+                lang.append((kind, q))
+            elif kind == "fahrbahn" and len(q) >= 2 and extra:
+                baender.append((q, float(extra[0])))
+            elif kind == "platz" and len(q) >= 3:
+                platz.append(q)
+        doppel = [_dicht(lok(l), 1.0) for l in gabel_info[("mitte", knoten)][0]]
+        keil = lok(pr["keil"])
+        nah_m = pr["laenge"] + 6.0
+        regel = None
+        # 1. keine Längslinie schneidet eine andere (auch Doppellinie gegen Leitlinie)
+        for a in range(len(lang)):
+            pa = lang[a][1]
+            ax = (min(q[0] for q in pa), max(q[0] for q in pa), min(q[1] for q in pa), max(q[1] for q in pa))
+            for b in range(a + 1, len(lang)):
+                pb = lang[b][1]
+                if max(q[0] for q in pb) < ax[0] or min(q[0] for q in pb) > ax[1] or max(q[1] for q in pb) < ax[2] or min(q[1] for q in pb) > ax[3]:
+                    continue
+                treffer = next(((u, v) for u in range(len(pa) - 1) for v in range(len(pb) - 1) if _schnitt_xy(pa[u], pa[u + 1], pb[v], pb[v + 1])), None)
+                if treffer:
+                    regel = "kreuzung"
+                    _BEFUND[knoten] = (regel, (lang[a][0], lang[b][0], round(pa[treffer[0]][0], 1), round(pa[treffer[0]][1], 1)))
+                    break
+            if regel:
+                break
+        # 2. keine Doppellinie in einer Kreuzungsfläche, 3. nicht auf einer Insel
+        if not regel and doppel:
+            for lo, la, rr in kreuzungen:
+                if abs(lo - lon0) > dlon or abs(la - lat0) > dlat:
+                    continue
+                x, y = (lo - lon0) * mx_, (la - lat0) * my_
+                if any(math.hypot(q[0] - x, q[1] - y) < rr for l in doppel for q in l):
+                    regel = "kreuzungsflaeche"
+                    break
+        if not regel and doppel and any(insel_sperre.drin(lon0 + q[0] / mx_, lat0 + q[1] / my_) for l in doppel for q in l):
+            regel = "insel"
+        # 4. Raster: Doppellinie liegt auf dem Band; keine dunkle Lücke in der Fläche zwischen den Ästen
+        if not regel and (doppel or keil):
+            z = GABEL_ZELLE_M
+            alle = [q for l in doppel for q in l] + keil
+            xa, xb = min(q[0] for q in alle) - 1.5, max(q[0] for q in alle) + 1.5
+            ya, yb = min(q[1] for q in alle) - 1.5, max(q[1] for q in alle) + 1.5
+            w_, h_ = int((xb - xa) / z) + 1, int((yb - ya) / z) + 1
+            if w_ * h_ <= 1500000:
+                zahl = [bytearray(w_) for _ in range(h_)]
+                besitzer = [[0] * w_ for _ in range(h_)]
+                pid = 0
+                for q, b in baender:
+                    pid += 1                                     # alle Stücke und Gelenke eines Bands gehören einer Fläche
+                    halb = b / 2
+                    for u in range(len(q) - 1):
+                        rg = _band_ring(q[u], q[u + 1], halb)
+                        if rg:
+                            _malen_zaehlen(zahl, besitzer, rg, pid, z, xa, ya)
+                    for u in range(len(q)):                      # runde Enden und Gelenke (wie in der Darstellung): Stücke, die aneinanderstoßen, zeigen keine Naht
+                        _malen_zaehlen(zahl, besitzer, [(q[u][0] + halb * math.cos(2 * math.pi * j / 12), q[u][1] + halb * math.sin(2 * math.pi * j / 12))
+                                                        for j in range(12)], pid, z, xa, ya)
+                for q in platz:
+                    pid += 1
+                    _malen_zaehlen(zahl, besitzer, q, pid, z, xa, ya)
+                zone = [bytearray(w_) for _ in range(h_)]
+                if len(keil) >= 3:
+                    _malen(zone, keil, z, xa, ya)
+                luecke = naht = 0
+                for j in range(h_):
+                    zj, dj, bj = zone[j], zahl[j], besitzer[j]
+                    for i in range(w_):
+                        if zj[i] and not dj[i]:
+                            luecke += 1
+                        if dj[i] == 1:
+                            if i + 1 < w_ and zahl[j][i + 1] == 1 and besitzer[j][i + 1] != bj[i]:
+                                naht += 1
+                            elif j + 1 < h_ and zahl[j + 1][i] == 1 and besitzer[j + 1][i] != bj[i]:
+                                naht += 1
+
+                def frei(x, y):
+                    i, j = int((x - xa) / z), int((y - ya) / z)
+                    return not any(0 <= j + dj < h_ and 0 <= i + di < w_ and zahl[j + dj][i + di] for dj in (-1, 0, 1) for di in (-1, 0, 1))
+                if any(frei(*q) for l in doppel for q in l):
+                    regel = "ausserhalb"
+                elif luecke * z * z >= GABEL_LUECKE_M2:
+                    regel = "luecke"
+                elif naht * z >= GABEL_NAHT_LAENGE_M:
+                    regel = "naht"
+        # 5. keine Stufe über GABEL_STUFE_M in der Außenkante: zwei Bänder stoßen in einer Flucht aneinander, ihre Breiten unterscheiden sich
+        if not regel:
+            enden = []
+            kz = [((lo - lon0) * mx_, (la - lat0) * my_, rr) for lo, la, rr in kreuzungen if abs(lo - lon0) <= dlon and abs(la - lat0) <= dlat]
+            for q, b in baender:
+                for p_, d_ in ((q[0], _unit((q[0][0] - q[1][0], q[0][1] - q[1][1]))), (q[-1], _unit((q[-1][0] - q[-2][0], q[-1][1] - q[-2][1])))):
+                    # nur Wegwechsel an der Gabel selbst: an einer Kreuzung dürfen die Bänder verschieden breit sein
+                    if d_ is not None and math.hypot(*p_) < nah_m and not any(math.hypot(p_[0] - x, p_[1] - y) < rr for x, y, rr in kz):
+                        enden.append((p_, d_, b, id(q)))
+            for a in range(len(enden)):
+                for b in range(a + 1, len(enden)):
+                    (pa, da, ba, ia), (pb, db, bb, ib) = enden[a], enden[b]
+                    if ia != ib and math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < 0.2 and da[0] * db[0] + da[1] * db[1] < -math.cos(math.radians(30.0)) \
+                            and abs(ba - bb) / 2 > GABEL_STUFE_M:
+                        regel = "stufe"
+                        _BEFUND[knoten] = (regel, (round(pa[0], 1), round(pa[1], 1), ba, bb))
+        # 6. keine Längslinie schräger als GABEL_SCHRAEG_GRAD zur Achse des Bands, in dem sie liegt (nur dort, wo ein Band sie umfasst)
+        if not regel:
+            for kind, q in lang:
+                for u in range(len(q) - 1):
+                    laenge_ = math.hypot(q[u + 1][0] - q[u][0], q[u + 1][1] - q[u][1])
+                    mx0, my0 = (q[u][0] + q[u + 1][0]) / 2, (q[u][1] + q[u + 1][1]) / 2
+                    if laenge_ < 2.0 or math.hypot(mx0, my0) > nah_m:
+                        continue
+                    d_l = _unit((q[u + 1][0] - q[u][0], q[u + 1][1] - q[u][1]))
+                    umfasst, ok = False, False
+                    for qb, b in baender:
+                        for v in range(len(qb) - 1):
+                            ex, ey = qb[v + 1][0] - qb[v][0], qb[v + 1][1] - qb[v][1]
+                            ll = ex * ex + ey * ey
+                            if ll < 1e-9:
+                                continue
+                            t = max(0.0, min(1.0, ((mx0 - qb[v][0]) * ex + (my0 - qb[v][1]) * ey) / ll))
+                            if math.hypot(qb[v][0] + t * ex - mx0, qb[v][1] + t * ey - my0) <= b / 2:
+                                umfasst = True
+                                dc = abs(d_l[0] * ex + d_l[1] * ey) / math.sqrt(ll)
+                                if dc >= math.cos(math.radians(GABEL_SCHRAEG_GRAD)):
+                                    ok = True
+                    if umfasst and not ok:
+                        regel = "schraeg"
+                        break
+                if regel:
+                    break
+        if regel:
+            fehler[knoten] = regel
+    return fehler
+
+
+
+def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD, pruefen=False):
+    """Wie _markierungen_bauen. Mit pruefen=True wird jede Gabelung (F275) am Ergebnis geprüft; durchgefallene bekommen die Darstellung
+    vor F275 (Trichter): zweiter Durchlauf ohne sie, gezählt als gabel_rueckfall und gabel_rueckfall_<regel>; die Knoten stehen in
+    z["gabel_rueckfall_knoten"] (kommagetrennt)."""
+    aus, z, fehler = _markierungen_bauen(roh, geteilt, furten, pfeilform, frozenset(), pruefen)
+    if not fehler:
+        return aus, z
+    aus, z2, _ = _markierungen_bauen(roh, geteilt, furten, pfeilform, frozenset(fehler), False)
+    z2["gabel_geprueft"] = z["gabeln"]
+    z2["gabel_rueckfall"] = len(fehler)
+    for regel in GABEL_REGELN:
+        z2["gabel_rueckfall_" + regel] = sum(1 for r in fehler.values() if r == regel)
+    z2["gabel_rueckfall_knoten"] = ",".join(str(k) for k in sorted(fehler))
+    return aus, z2
+
+
+def _markierungen_bauen(roh, geteilt, furten, pfeilform, gabel_aus, pruefen):
     """Gesammelte Rohdaten → ([(kind, [(lon, lat), …], extra)], zaehler). geteilt: Knoten, an denen nicht geglättet wird
     (wie in der Ebene „strassen“); furten: {Knoten: (kind, Richtung, schief)} aus uebergaenge_bauen."""
     knoten = roh["knoten"]
@@ -1593,9 +1979,9 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
     # echte Kreuzungen und Einmündungen; wo nur zwei Wegstücke aneinanderstoßen, laufen die Linien durch
     echt = {k for k, g in grad.items() if g >= 3}
     # Gabelungen (F275 neu): die Fahrbahn läuft durch – keine Kreuzung, keine Längslinienlücke am Knoten
-    gabel_info = gabel_profile(roh)
+    gabel_info = gabel_profile(roh, gabel_aus)
     gabel_von = {}                           # Weg-Nummer → Knoten, wenn der Weg ein Gabelast ist (die beiden Äste dürfen sich berühren)
-    gabel_knoten = {k[0] for k in gabel_info if k[0] not in ("mitte", "stat", "fuell")}
+    gabel_knoten = {k[0] for k in gabel_info if k[0] not in ("mitte", "stat", "fuell", "pruef")}
     for grund, anzahl in gabel_info.get(("stat", 0), {}).items():
         z["gabel_" + grund] = anzahl
     echt -= gabel_knoten
@@ -1679,6 +2065,39 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
             if r is not None:
                 an_knoten.setdefault(r, set()).add(w["nr"])
         wege.append(w)
+    orte, kreuzungen = {}, {}
+    for w in wege:
+        for r_, p_ in zip(w["refs"], w["g"]):
+            if r_ in gabel_knoten:
+                orte[r_] = p_
+            elif r_ in echt:
+                kreuzungen[r_] = (p_[0], p_[1], breit[r_] / 2 + GABEL_KREUZUNG_PUFFER_M)
+    # Rückfall: Trichter wie vor F275 an den Gabelungen, die die Prüfung nicht bestanden haben (Version D0)
+    trichter = {}
+    for ref in gabel_aus:
+        nummern = an_knoten.get(ref)
+        if ref not in echt or grad.get(ref) != 3 or not nummern or len(nummern) != 3:
+            continue
+        arme_ = []
+        for nr in nummern:
+            w = wege[nr]
+            if w["refs"][0] == ref:
+                pfad, weg_ = w["g"], True
+            elif w["refs"][-1] == ref:
+                pfad, weg_ = w["g"][::-1], False
+            else:
+                break
+            my_, mx_ = meter_je_grad(pfad[0][1])
+            arme_.append((w, [((lon - pfad[0][0]) * mx_, (lat - pfad[0][1]) * my_) for lon, lat in pfad], w["breite"], weg_, (pfad[0], mx_, my_)))
+        else:
+            zwei = [a for a in arme_ if not einbahn(a[0]["t"])]
+            ein = [a for a in arme_ if einbahn(a[0]["t"])]
+            if len(zwei) != 1 or len(ein) != 2 or ein[0][3] == ein[1][3]:
+                continue
+            ring = gabel_trichter((zwei[0][1], zwei[0][2]), (ein[0][1], ein[0][2]), (ein[1][1], ein[1][2]))
+            if ring:
+                (lon0, lat0), mx_, my_ = zwei[0][4]
+                trichter[ref] = [(lon0 + x / mx_, lat0 + y / my_) for x, y in ring]
     # Furten (4 m breite Streifen): weder Haltelinie noch Pfeil liegt auf einer Furt (F283)
     furt_sperre = _Sperren()
     for f in furten.values():
@@ -1692,8 +2111,8 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
         sperren.aufnehmen(ring)
         insel_sperre.aufnehmen(ring)
     for ref, nummern in an_knoten.items():
-        if ref in gabel_knoten:
-            continue                         # F275 neu: an einer Gabelung gibt es keine Kreuzungsfläche und keine Keile
+        if ref in gabel_knoten or ref in trichter:
+            continue                         # F275 neu: an einer Gabelung gibt es keine Kreuzungsfläche und keine Keile (Rückfall: der Trichter ersetzt sie)
         arme_ = []
         ort_ = None
         for nr in nummern:
@@ -2002,7 +2421,13 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
         for (lon, lat), ref in zip(w["g"], refs):
             if ref is None or ref in platz_gesehen:
                 continue
-            if ref in echt or ref in gabel_knoten:
+            if ref in trichter:
+                platz_gesehen.add(ref)
+                aus.append(("platz", trichter[ref], (round(breit[ref], 1), breit_klasse[ref], 1) if nur_bau.get(ref) else
+                            (round(breit[ref], 1), breit_klasse[ref])))
+                z["plaetze"] += 1
+                z["gabel_trichter"] = z.get("gabel_trichter", 0) + 1
+            elif ref in echt or ref in gabel_knoten:
                 platz_gesehen.add(ref)
                 my_, mx_ = meter_je_grad(lat)
                 ring = [(lon + PUNKT_R_M * math.cos(2 * math.pi * j / 20) / mx_, lat + PUNKT_R_M * math.sin(2 * math.pi * j / 20) / my_)
@@ -2372,7 +2797,8 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
             for ring_ in v:                          # Fahrbahn zwischen den Innenkanten (durchgehend, bis die bauliche Trennung beginnt)
                 aus.append(("platz", ring_, None))
                 z["gabel_fuellung"] = z.get("gabel_fuellung", 0) + 1
-    return aus, z
+    fehler = gabel_pruefen(aus, gabel_info, orte, list(kreuzungen.values()), insel_sperre) if pruefen and gabel_knoten else {}
+    return aus, z, fehler
 
 
 def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform=PFEILFORM_STANDARD):
@@ -2895,19 +3321,22 @@ def main():
     if "--markierungen" in sys.argv or "--kurven" in sys.argv:
         geteilt = geteilte_knoten(argumente[0])
     linien, flaechen, zaehler, furten = uebergaenge_bauen(roh, geteilt)
-    if "--kurven" in sys.argv:
-        strassen = strassen_lesen(argumente[0], geteilt, gabel_profile(roh))
-        zaehler["strassen"] = len(strassen)
-        print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
+    rueckfall = frozenset()
+    form = "linie"
     if "--markierungen" in sys.argv:
         form = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pfeilform=")), PFEILFORM_STANDARD)
         if form not in ("linie", *PFEIL_FORMEN):
             sys.exit(f"--pfeilform={form}: erlaubt sind linie, " + ", ".join(PFEIL_FORMEN))
-        markierungen, zm = markierungen_bauen(roh, geteilt, furten, form)
+        markierungen, zm = markierungen_bauen(roh, geteilt, furten, form, pruefen=True)
+        rueckfall = frozenset(int(k) for k in str(zm.get("gabel_rueckfall_knoten", "")).split(",") if k)
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
         linien, zk = uebergaenge_kappen(linien, markierungen)
         zaehler.update(zk)
         print(f"  Markierungen (Stufe C): {zm}")
+    if "--kurven" in sys.argv:
+        strassen = strassen_lesen(argumente[0], geteilt, gabel_profile(roh, rueckfall))
+        zaehler["strassen"] = len(strassen)
+        print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen, form if "--markierungen" in sys.argv else "linie")
     groesse = Path(argumente[1]).stat().st_size
     print(f"  Straßenraum: {meta['uebergaenge']} Übergänge (zebra {meta['zebra']}, ampel {meta['ampel']}, markiert "

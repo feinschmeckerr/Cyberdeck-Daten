@@ -830,12 +830,20 @@ class GabelungNase(unittest.TestCase):
         aus, z = sr.markierungen_bauen(r, {2})
         self.assertEqual(z["gabeln"], 0)
         self.assertTrue(all(abs(y) < 0.01 for l in self.linien(aus, "mitte-voll") for _x, y in l))          # nur die eine durchgehende Mittellinie, keine Doppellinie
-        # eine Gabel, deren Äste nur 10 m lang sind: die Doppellinie wäre ein kurzer Stummel und entfällt (gezählt)
-        kurz = self.fork(a_ziel=(10, 5), b_ziel=(10, -5))
-        aus, z = sr.markierungen_bauen(kurz, {2})
-        doppel = [l for l in self.linien(aus, "mitte-voll") if max(abs(y) for _x, y in l) < 0.4 and min(x for x, _y in l) > -1]
-        self.assertEqual(doppel, [])
-        self.assertEqual(sr.gabel_profile(kurz).get(("stat", 0), {}).get("doppellinie_unter_12_m_entfallen", 0), 1)
+        # ein kurzes Stück Doppellinie (hier 14 m bei einer Mindestlänge von 40 m) wirkt wie ein Zeichenfehler und entfällt (gezählt)
+        gabel = self.fork(a_ziel=(20, 10), b_ziel=(20, -10))
+        self.assertEqual(len(sr.gabel_profile(gabel)[("mitte", 2)][0]), 2)
+        alt = sr.GABEL_DOPPEL_MIN_LAENGE_M
+        sr.GABEL_DOPPEL_MIN_LAENGE_M = 40.0
+        try:
+            profil = sr.gabel_profile(gabel)
+        finally:
+            sr.GABEL_DOPPEL_MIN_LAENGE_M = alt
+        self.assertEqual(profil[("mitte", 2)][0], [])
+        self.assertEqual(profil[("stat", 0)]["doppellinie_unter_12_m_entfallen"], 1)
+        # bleiben die Äste bis zu ihrem Ende dicht beieinander (keine dunkle Trennung), gibt es keine Doppellinie
+        dicht = self.fork(a_ziel=(10, 5), b_ziel=(10, -5))
+        self.assertEqual(sr.gabel_profile(dicht)[("mitte", 2)][0], [])
 
     def test_echte_kreuzungen_bleiben_wie_sie_waren(self):
         r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
@@ -1509,3 +1517,72 @@ class UebergaengeAufBandKappen(unittest.TestCase):
         flaeche = ("platz", [ort(-6, -12), ort(6, -12), ort(6, 12), ort(-6, 12)], None)
         linien, z = sr.uebergaenge_kappen(self.uebergang(-11, 11), self.band() + [flaeche])
         self.assertEqual(z["uebergang_gekappt"], 0)
+
+class GabelPruefung(unittest.TestCase):
+    """F275: jede Gabelung wird am fertigen Ergebnis geprüft (gabel_pruefen); durchgefallene fallen auf den Trichter zurück."""
+
+    def ll(self, punkte):
+        return [ort(x, y) for x, y in punkte]
+
+    def pruefen(self, aus, doppel=((0, 0), (14, 0)), keil=((0, -1), (14, -1), (14, 1), (0, 1)), kreuzungen=(), inseln=()):
+        info = {("pruef", 1): {"keil": self.ll(keil), "laenge": 14.0}, ("mitte", 1): ([self.ll(doppel)] if doppel else [], "mitte-voll")}
+        sperre = sr._Sperren()
+        for ring in inseln:
+            sperre.aufnehmen(self.ll(ring))
+        return sr.gabel_pruefen(aus, info, {1: ort(0, 0)}, [(*ort(x, y), r) for x, y, r in kreuzungen], sperre)
+
+    def band(self, p0=(-10, 0), p1=(30, 0), b=8.0):
+        return ("fahrbahn", self.ll([p0, p1]), (b, "primary"))
+
+    def test_saubere_gabel_besteht(self):
+        aus = [self.band(), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None), ("leit", self.ll([(-10, 2), (30, 2)]), None)]
+        self.assertEqual(self.pruefen(aus), {})
+
+    def test_kreuzende_laengslinien_fallen_durch(self):
+        aus = [self.band(), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None), ("leit", self.ll([(4, -3), (10, 3)]), None)]
+        self.assertEqual(self.pruefen(aus), {1: "kreuzung"})
+
+    def test_doppellinie_in_kreuzungsflaeche_und_auf_insel_faellt_durch(self):
+        aus = [self.band()]
+        self.assertEqual(self.pruefen(aus, kreuzungen=[(12, 0, 5)]), {1: "kreuzungsflaeche"})
+        self.assertEqual(self.pruefen(aus, inseln=[[(5, -1), (9, -1), (9, 1), (5, 1)]]), {1: "insel"})
+
+    def test_doppellinie_neben_jedem_band_faellt_durch(self):
+        self.assertEqual(self.pruefen([self.band(p1=(5, 0))]), {1: "ausserhalb"})
+
+    def test_dunkle_luecke_in_der_flaeche_zwischen_den_aesten_faellt_durch(self):
+        aus = [("fahrbahn", self.ll([(-10, 1.5), (30, 1.5)]), (3.0, "primary")), ("fahrbahn", self.ll([(-10, -1.5), (30, -1.5)]), (2.0, "primary"))]
+        self.assertEqual(self.pruefen(aus, doppel=()), {1: "luecke"})
+
+    def test_naht_ohne_ueberlappung_faellt_durch_mit_ueberlappung_nicht(self):
+        def zwei(ueber):
+            return [("platz", self.ll([(-2, -3), (16, -3), (16, 0 + ueber), (-2, 0 + ueber)]), None),
+                    ("platz", self.ll([(-2, 0), (16, 0), (16, 3), (-2, 3)]), None)]
+        self.assertEqual(self.pruefen(zwei(0.0), doppel=()), {1: "naht"})
+        self.assertEqual(self.pruefen(zwei(0.3), doppel=()), {})
+
+    def test_stufe_in_der_aussenkante_faellt_durch(self):
+        aus = [self.band((-10, 0), (5, 0), 8.0), self.band((5, 0), (30, 0), 10.0), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None)]
+        self.assertEqual(self.pruefen(aus), {1: "stufe"})
+
+    def test_stufe_an_einer_kreuzung_ist_erlaubt(self):
+        aus = [self.band((-10, 0), (5, 0), 8.0), self.band((5, 0), (30, 0), 10.0), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None)]
+        self.assertNotEqual(self.pruefen(aus, kreuzungen=[(5, 0, 6)]).get(1), "stufe")
+
+    def test_schraege_laengslinie_im_band_faellt_durch(self):
+        aus = [self.band(b=14.0), ("leit", self.ll([(0, -3), (8, 3)]), None)]
+        self.assertEqual(self.pruefen(aus, doppel=(), keil=((0, -1), (1, -1), (1, 1), (0, 1))), {1: "schraeg"})
+
+    def test_rueckfall_ersetzt_die_gabel_durch_den_trichter_und_zaehlt(self):
+        fork = GabelungNase("test_keine_kreuzungsflaeche_und_kein_trichter").fork()
+        aus_gabel, z = sr.markierungen_bauen(fork, {2})
+        self.assertEqual((z["gabeln"], z.get("gabel_rueckfall", 0)), (1, 0))
+        alt = sr.gabel_pruefen
+        sr.gabel_pruefen = lambda *a: {2: "kreuzung"}
+        try:
+            aus, z = sr.markierungen_bauen(fork, {2}, pruefen=True)
+        finally:
+            sr.gabel_pruefen = alt
+        self.assertEqual((z["gabeln"], z["gabel_rueckfall"], z["gabel_rueckfall_kreuzung"], z["gabel_rueckfall_knoten"]), (0, 1, 1, "2"))
+        self.assertEqual(z.get("gabel_trichter"), 1)
+        self.assertLess(len([l for l in aus if l[0] == "mitte-voll"]), len([l for l in aus_gabel if l[0] == "mitte-voll"]))   # die Doppellinie der Gabel entfällt
