@@ -98,7 +98,7 @@ Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken
 - `markierungen` (Stufe C, `--markierungen`): `kind` = `fahrbahn` (Band, `b` m), `platz`, `leit`, `mitte`, `mitte-voll`, `rad`,
   `radstreifen`, `halt`, `pfeil`, `pfeil-flaeche`. Pfeile: Standard ist seit D1 die Flächenform nach RMS (`--pfeilform=rms`, metadata
   `pfeilform`): je Pfeil Flächen `pfeil-flaeche` und daneben die Strichform `pfeil` mit `fl`=1 (für ältere Apps; der neue Stil blendet
-  Striche mit `fl` aus). `--pfeilform=linie` erzeugt nur Striche ohne `fl`. Die RMS-Maße (Schaft, Spitze, Abbiegewinkel) sind geschätzt.
+  Striche mit `fl` aus). `--pfeilform=linie` erzeugt nur Striche ohne `fl`. Maße: Länge 5,0 m belegt (DVR-Leitfaden), Spitzenlänge 2,0 m, Spitzenbreite 0,5 m und Schaft 0,2 m am Luftbild gemessen (D1b: 67 Pfeile, TrueDOP 2026, Breiten nur mit ±0,1 m Unsicherheit), Abbiegewinkel geschätzt.
 - Gabelungen (F275 neu; Regeln G1–G3 nach `docs/recherche/MARKIERUNG-REGELN.md` im Navoq-Repo): keine Kreuzungsfläche und kein Trichter;
   die ungeteilte Fahrbahn läuft durch, ab dem Teilungspunkt weiten sich zwei Einbahn-Äste stetig auf den echten Wegabstand (Bänder als
   `platz`-Flächen am Anfang, dann `fahrbahn`). **G1:** keine Linie endet am Gabelknoten – Leit- und Mittellinien der Straße und der Äste
