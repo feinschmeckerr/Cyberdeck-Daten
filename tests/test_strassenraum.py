@@ -762,9 +762,7 @@ class GabelungNase(unittest.TestCase):
         aus, _z = sr.markierungen_bauen(self.fork(), {2})
         mitten = self.linien(aus, "mitte-voll") + self.linien(aus, "mitte")
         verlaengerung = [l for l in mitten if min(x for x, _y in l) > -0.5 and max(x for x, _y in l) > 2]
-        self.assertEqual(len(verlaengerung), 2)             # Doppellinie (Fahrtrichtungstrennung) statt einer Mittellinie
-        ys = sorted(sum(y for _x, y in l) / len(l) for l in verlaengerung)
-        self.assertAlmostEqual(ys[1] - ys[0], 2 * sr.GABEL_DOPPEL_M, delta=0.05)
+        self.assertEqual(len(verlaengerung), 1)             # eine Linie wie auf der Straße (kind mitte-voll, der Stil zeichnet sie durchgezogen)
         for l in verlaengerung:
             for _x, y in l:
                 self.assertLess(abs(y), 0.4)                # genau zwischen den Ästen
@@ -836,12 +834,10 @@ class GabelungNase(unittest.TestCase):
         self.assertTrue(mitte_dicht and max(meter(p)[0] for l in mitte_dicht for p in l) > 8.0)
 
     def test_g2_art_der_mittellinie_ist_die_der_strasse(self):
-        # 4 Fahrstreifen: Z 295 als Doppellinie (kind mitte-voll); 2 Fahrstreifen: eine Leitlinie (kind mitte); ohne Fahrstreifenangabe keine Linie
+        # 4 Fahrstreifen: Z 295 (kind mitte-voll, eine Linie wie auf der Straße); 2 Fahrstreifen: Leitlinie (kind mitte); ohne Fahrstreifenangabe keine Linie
         profil = sr.gabel_profile(self.fork())
         linien, art = profil[("mitte", 2)]
-        self.assertEqual((len(linien), art), (2, "mitte-voll"))
-        ys = sorted(meter(l[0])[1] for l in linien)
-        self.assertAlmostEqual(ys[1] - ys[0], 2 * sr.GABEL_DOPPEL_M, delta=0.02)
+        self.assertEqual((len(linien), art), (1, "mitte-voll"))
         alt_t = self.T
         try:
             self.T = {"highway": "primary", "lanes": "2"}
@@ -1782,3 +1778,48 @@ class MarkierungsRegeln(unittest.TestCase):
         r = roh(strassen=[weg(haupt, [(1, -100, 0), (2, 0, 0), (3, 4, 0), (4, 100, 0)]),
                           weg({"highway": "residential"}, [(5, 0, 40), (2, 0, 0)]), weg({"highway": "residential"}, [(6, 4, -40), (3, 4, 0)])])
         sr.markierungen_bauen(r, set())
+
+    def test_lanes_gegen_width_unplausibel_gibt_keine_doppellinie(self):
+        # 4 Streifen × 2,75 m = 11 m, aber width 9 m: lanes ist unsicher, es zählt, was die Breite hergibt (3 Streifen -> 2 Richtungen)
+        t = {"highway": "secondary", "lanes": "4", "width": "9"}
+        self.assertEqual(sum(sr.spuren(t)), 3)
+        self.assertEqual(sum(sr.spuren(t, plausibel=False)), 4)
+        self.assertEqual(sum(sr.spuren({"highway": "secondary", "lanes": "4", "width": "11.5"})), 4)           # passt: bleibt
+        self.assertEqual(sum(sr.spuren({"highway": "secondary", "lanes": "4"})), 4)                            # ohne width keine Aussage
+        aus, z = sr.markierungen_bauen(roh(strassen=[weg(t, [(1, -50, 0), (2, 50, 0)])]), set())
+        self.assertEqual([k for k, _p, _e in aus if k == "mitte-voll"], [])
+        self.assertEqual(z["lanes_unplausibel"], 1)
+
+    def test_gabel_mittellinie_schliesst_an_die_strassenmitte_an(self):
+        # die Straßen-Mittellinie endet 3 m seitlich vom Gabelknoten (placement-Versatz): die Gabel-Linie beginnt dort und läuft auf ihre Bahn zurück
+        my, mx = sr.meter_je_grad(52.5)
+        gl = lambda x, y: (13.4 + x / mx, 52.5 + y / my)
+        strasse = [[gl(-30, 3), gl(0, 3)]]
+        gabel = [gl(0, 0), gl(5, 0), gl(10, 0), gl(20, 0)]
+        z = {}
+        neu = sr._an_strassenmitte(gabel, strasse, z)
+        m = lambda p: ((p[0] - 13.4) * mx, (p[1] - 52.5) * my)
+        self.assertAlmostEqual(m(neu[0])[1], 3.0, delta=0.01)                # Anfang = Ende der Straßenlinie
+        self.assertLess(m(neu[2])[1], m(neu[1])[1])                           # läuft zurück
+        self.assertAlmostEqual(m(neu[-1])[1], 0.0, delta=0.01)                # Ende (Sperrfläche/Insel) bleibt
+        self.assertEqual(z["gabel_mitte_angeschlossen"], 1)
+        fern = sr._an_strassenmitte(gabel, [[gl(-30, 12), gl(0, 12)]], {})    # zu weit weg: unverändert
+        self.assertEqual(fern, gabel)
+
+    def test_aussenrand_der_gabel_schwenkt_nicht_ueber_die_enden_hinaus(self):
+        # Äste fast parallel (Z06-Fall): Straße 12,2 m breit, Äste je 10,35 m; vorher schwenkte der Außenrand zwischen Knoten und Astende nach innen aus
+        T = {"highway": "secondary", "lanes": "4", "cycleway:both": "lane"}
+        A = {"highway": "secondary", "lanes": "3", "oneway": "yes", "cycleway:right": "lane"}
+        r = roh(strassen=[weg(T, [(1, -100, 0), (2, 0, 0)]), weg(A, [(2, 0, 0), (4, 120, 8)]), weg(dict(A), [(5, 120, -8), (2, 0, 0)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        ringe = [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "platz" and len(punkte) > 25]
+        oben = max(ringe, key=lambda q: max(y for _x, y in q))
+        kante = sorted((p for p in oben if p[1] > 3.0), key=lambda p: p[0])
+        ys = [y for _x, y in kante if _x < 40]
+        self.assertTrue(ys)
+        self.assertGreaterEqual(z.get("gabel_aussenrand_begradigt", 0), 1)           # der Fall ist wirklich einer, in dem das Profil ausschwenkte
+        ende = max(ys[0], ys[-1])
+        start = min(ys[0], ys[-1])
+        for y in ys:
+            self.assertGreaterEqual(y, start - 0.1)                # nie über das niedrigere Ende hinaus nach innen
+            self.assertLessEqual(y, ende + 0.1)                    # … und nie über das höhere hinaus nach außen

@@ -703,6 +703,16 @@ def widerspruch_turn(tags):
     return gruende
 
 
+SPUR_PLAUSIBEL_M = 2.75            # schmalster Fahrstreifen (RASt 06 innerorts: 2,75 m); eine Angabe lanes, die mehr verlangt als width hergibt, ist unsicher (F275, Rückmeldung 16.12.: lanes=4 bei 9 m)
+
+
+def _breite_tag(tags):
+    try:
+        return float(str(tags.get("width")).replace(",", ".").split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
 def _schmal(tags):
     """G7: Angabe width unter SCHMAL_M (m); ohne lesbare Angabe nicht schmal."""
     try:
@@ -716,7 +726,7 @@ def linien_erlaubt(tags):
     return tags.get("lane_markings") != "no"
 
 
-def spuren(tags, mit_turn=True):
+def spuren(tags, mit_turn=True, plausibel=True):
     """→ (vorwärts, rückwärts) oder None (keine Markierung); mit_turn=False: wie vor F292, ohne die Zahlen aus turn:lanes. Steht turn:lanes für eine Richtung mit mehr Einträgen, als lanes (bzw.
     lanes:forward/backward) angibt oder fehlt die Zahl ganz, gilt die Zahl der Einträge (F292, 15.12.2026): turn:lanes beschreibt
     die Fahrstreifen genauer als eine über die ganze Länge gemittelte Angabe. Weniger Einträge als Fahrstreifen: die Angabe ist
@@ -743,6 +753,11 @@ def spuren(tags, mit_turn=True):
             n = 2
         else:
             return None
+    br_ = _breite_tag(tags) if plausibel else None
+    if br_ and n * SPUR_PLAUSIBEL_M > br_ + 1.0:
+        # lanes passt nicht zur Breite: die Zahl ist unsicher, es zählt, was die Breite hergibt (ein Streifen je Richtung mindestens) –
+        # so wird aus lanes=4 bei 9 m kein Z 295 mit Doppellinie, sondern höchstens eine Leitlinie je Richtung
+        n = max(1 if eins else 2, int((br_ + 1.0) // SPUR_PLAUSIBEL_M))
     if eins:
         return (n, 0)
     if n < 2:
@@ -1282,7 +1297,15 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
         aussen_a, aussen_b = (-links[0], -links[1]), links        # Ast a liegt rechts
     else:
         aussen_a, aussen_b = links, (-links[0], -links[1])
+    def aussen_normale(pfad_, s_, wo, aussen):
+        d_ = richtung_bei(pfad_, s_, wo)
+        if d_ is None:
+            return None
+        nl = (-d_[1], d_[0])
+        return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
+
     tab = {}
+    aussen_begradigt = False
     e_ = GABEL_RUNDUNG_M
 
     def pos(x_):
@@ -1311,12 +1334,26 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
     # Innenkanten der beiden Äste (lokale Meter) und ihre Mitte: wo sie näher als GABEL_BAULICH_M beieinander liegen, bleibt die
     # Fläche durchgehend Fahrbahn und die Richtungen trennt eine Doppellinie; erst ab GABEL_BAULICH_M öffnet sich ein dunkler
     # Mittelstreifen, spitz (die Auffüllung schrumpft auf GABEL_SPITZE_M Länge). Die Auffüllung deckt die Lücke zwischen den Innenkanten.
-    def aussen_normale(pfad_, s_, wo, aussen):
-        d_ = richtung_bei(pfad_, s_, wo)
-        if d_ is None:
-            return None
-        nl = (-d_[1], d_[0])
-        return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
+    # Außenrand ohne Gegenkrümmung (Luftbild: die Fahrbahn ist dort gerade): quer zur Straßenachse (Vektor `aussen`) läuft der Außenrand vom Rand
+    # der Straße am Knoten zum Rand des Asts, ohne dazwischen über die beiden Enden hinaus nach innen oder außen auszuschwenken. Die
+    # Innenkante bleibt. Weicht der Außenrand nirgends mehr als 5 cm von diesem Bereich ab, bleibt alles wie es ist.
+    for name, pfad_, s_, aussen in (("a", pa, la, aussen_a), ("b", pb, lb, aussen_b)):
+        m, w = tab[name]["m"], tab[name]["w"]
+        lat, nks = [], []
+        for k in range(n + 1):
+            wo = k * GABEL_SCHRITT_M
+            pk = bei(pfad_, s_, wo)[0]
+            nk = aussen_normale(pfad_, s_, wo, aussen) or aussen
+            nks.append(nk)
+            eo_k = m[k] + w[k] / 2
+            lat.append((pk[0] + nk[0] * eo_k) * aussen[0] + (pk[1] + nk[1] * eo_k) * aussen[1])
+        lo_, hi_ = min(lat[0], lat[-1]), max(lat[0], lat[-1])
+        if max(max(lo_ - e, e - hi_) for e in lat) > 0.05:
+            neu = _profil_glatt([min(max(e, lo_), hi_) for e in lat])
+            eo2 = [m[k] + w[k] / 2 + (neu[k] - lat[k]) / max(0.3, nks[k][0] * aussen[0] + nks[k][1] * aussen[1]) for k in range(n + 1)]
+            ei = [m[k] - w[k] / 2 for k in range(n + 1)]
+            tab[name] = {"m": [(eo2[k] + ei[k]) / 2 for k in range(n + 1)], "w": [eo2[k] - ei[k] for k in range(n + 1)]}
+            aussen_begradigt = True
 
     innen_a, innen_b = [], []
     for k in range(n + 1):
@@ -1376,7 +1413,7 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
     keil = innen_a[:k_keil + 1] + innen_b[:k_keil + 1][::-1]
     return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M, "keil": keil, "trennung": k2 is not None,
             "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
-            "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
+            "richtung_a": da, "richtung_b": db, "unfertig": unfertig, "aussen_begradigt": aussen_begradigt}
 
 
 def gabel_profile(roh):
@@ -1439,6 +1476,8 @@ def gabel_profile(roh):
             zaehle("insel_zwischen_den_aesten")
             continue
         zaehle("gabel_weich_ausgeglichen" if erg["unfertig"] else "gabel")
+        if erg.get("aussen_begradigt"):
+            zaehle("aussenrand_begradigt")                          # Außenrand ohne Gegenkrümmung (nur Gabeln, bei denen das Profil ausschwenkte)
         if not erg["trennung"]:
             zaehle("ohne_trennung")                                 # die Äste bleiben bis zu ihrem Ende dicht beieinander: keine dunkle Trennung
         if erg["s_ende"] > 0 and erg["achse"] and any(im_ring(q[0], q[1], r) for q in erg["achse"][1:] for r in inseln_lok):
@@ -1462,7 +1501,7 @@ def gabel_profile(roh):
         if sp_ is None or len(erg["mitte"]) < 2:
             lin_, art_ = [], "mitte"
         elif sum(sp_) >= 4:
-            lin_, art_ = [versetzen(erg["mitte"], dv) for dv in (-GABEL_DOPPEL_M, GABEL_DOPPEL_M)], "mitte-voll"
+            lin_, art_ = [erg["mitte"]], "mitte-voll"           # wie die Straße: eine Linie (kind mitte-voll); der Stil zeichnet sie durchgezogen
         else:
             lin_, art_ = [erg["mitte"]], "mitte"
         aus[("mitte", knoten)] = ([[(lon0 + x / mx_, lat0 + y / my_) for x, y in l_] for l_ in lin_], art_)
@@ -1634,6 +1673,34 @@ class _Gitter:
 
     def bei(self, lon, lat):
         return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
+
+
+GABEL_ANSCHLUSS_M = 6.0       # so weit darf das Ende der Straßen-Mittellinie vom Anfang der Gabel-Mittellinie entfernt sein, damit beide verbunden werden
+GABEL_ANSCHLUSS_RAMPE_M = 15.0
+
+
+def _an_strassenmitte(linie, strassen, z):
+    """G1 (nahtlos): die Mittellinie zwischen den Ästen beginnt dort, wo die der Straße endet. Liegt der Anfang seitlich versetzt (die Straße
+    ist um placement verschoben, die Gabel rechnet vom Knoten), wird die Gabel-Linie über die ersten GABEL_ANSCHLUSS_RAMPE_M zurückgeführt
+    (am Ende bleibt sie unverändert: Sperrfläche/Insel). Linien und Enden in Längen-/Breitengrad."""
+    if len(linie) < 2:
+        return linie
+    my, mx = meter_je_grad(linie[0][1])
+    bestes = None
+    for sl in strassen:
+        for e in (sl[0], sl[-1]):
+            d = math.hypot((e[0] - linie[0][0]) * mx, (e[1] - linie[0][1]) * my)
+            if 0.2 < d <= GABEL_ANSCHLUSS_M and (bestes is None or d < bestes[0]):
+                bestes = (d, e)
+    if bestes is None:
+        return linie
+    dx, dy = bestes[1][0] - linie[0][0], bestes[1][1] - linie[0][1]
+    laenge = [0.0]
+    for a_, b_ in zip(linie, linie[1:]):
+        laenge.append(laenge[-1] + math.hypot((b_[0] - a_[0]) * mx, (b_[1] - a_[1]) * my))
+    rampe = min(GABEL_ANSCHLUSS_RAMPE_M, laenge[-1])
+    z["gabel_mitte_angeschlossen"] = z.get("gabel_mitte_angeschlossen", 0) + 1
+    return [(p[0] + dx * max(0.0, 1.0 - l / rampe), p[1] + dy * max(0.0, 1.0 - l / rampe)) for p, l in zip(linie, laenge)]
 
 
 def _ohne(frei, fenster):
@@ -2272,6 +2339,8 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         if s[-1] < 3:
             continue
         sp = None if t.get("bau") else spuren(t)       # Baustelle: keine Markierungen
+        if sp and sp != spuren(t, plausibel=False):
+            z["lanes_unplausibel"] = z.get("lanes_unplausibel", 0) + 1
         if not t.get("bau") and (t.get("turn:lanes") or t.get("turn:lanes:forward") or t.get("turn:lanes:backward")):
             z["turn_wege"] += 1
             if sp != spuren(t, mit_turn=False):
@@ -3092,6 +3161,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
     for k, v in gabel_info.items():
         if k[0] == "mitte":
             for linie_ in v[0]:                      # Doppellinie: Fahrtrichtungstrennung zwischen den Ästen
+                linie_ = _an_strassenmitte(linie_, [q_[1] for q_ in aus if q_[0] in ("mitte", "mitte-voll")], z)
                 aus.append((v[1], linie_, None))
                 z["mitte"] += 1
         elif k[0] == "fuell":
