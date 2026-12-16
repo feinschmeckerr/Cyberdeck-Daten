@@ -91,6 +91,51 @@ ohne `syn`: der Weg footway=crossing wie in OSM. Ebene `inseln` (Flächen, Auße
 Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken. metadata: `uebergaenge`, `zebra`, `ampel`,
 `markiert`, `errechnet`, `inseln`, `kacheln`, `z_*` (Zähler des Laufs), `json` (vector_layers).
 
+Änderungen D1 (16.12.2026, alle additiv; ältere Apps übergehen Unbekanntes):
+- `uebergaenge`: neue Art `querung` = `crossing=uncontrolled` ohne Markierungsangabe auf Fahrbahnen unter 8,5 m Bandbreite (Nebenstraßen);
+  darüber bleibt es `markiert`. Ein Übergangsweg mit `crossing=unmarked` oder `crossing:markings=no` schlägt den Punkt. Ältere Apps
+  filtern auf `ampel|markiert` und zeichnen `querung` nicht. Übergänge enden am gezeichneten Band (Zähler `z_uebergang_gekappt`,
+  `z_uebergang_ohne_band`); metadata `querung` zählt sie.
+- `markierungen` (Stufe C, `--markierungen`): `kind` = `fahrbahn` (Band, `b` m), `platz`, `leit`, `mitte`, `mitte-voll`, `rad`,
+  `radstreifen`, `halt`, `pfeil`, `pfeil-flaeche`. Pfeile: Standard ist seit D1 die Flächenform nach RMS (`--pfeilform=rms`, metadata
+  `pfeilform`): je Pfeil Flächen `pfeil-flaeche` und daneben die Strichform `pfeil` mit `fl`=1 (für ältere Apps; der neue Stil blendet
+  Striche mit `fl` aus). `--pfeilform=linie` erzeugt nur Striche ohne `fl`. Maße: Länge 5,0 m belegt (DVR/DSGS-Leitfaden 2014, Anhang A2). Spitzenlänge 2,0 m, Spitzenbreite 0,5 m und Schaft 0,2 m sind
+  **gemessen, ±0,1 m, nicht belegt** (D1b: 67 Pfeile im TrueDOP 2026). Die Zeichnung im Leitfaden (S. 31) nennt als Maßzahl nur die Länge;
+  maßstäblich abgelesen ergibt sie Spitze 0,50 m × 1,96 m und Schaft 0,15 bis 0,27 m – passt zur Messung, ist aber keine Maßzahl (D1c).
+  Abbiegewinkel und Form des Abbiegeasts sind geschätzt.
+- Gabelungen (F275 neu; Regeln G1–G3 nach `docs/recherche/MARKIERUNG-REGELN.md` im Navoq-Repo): keine Kreuzungsfläche und kein Trichter;
+  die ungeteilte Fahrbahn läuft durch, ab dem Teilungspunkt weiten sich zwei Einbahn-Äste stetig auf den echten Wegabstand (Bänder als
+  `platz`-Flächen am Anfang, dann `fahrbahn`). **G1:** keine Linie endet am Gabelknoten – Leit- und Mittellinien der Straße und der Äste
+  laufen bis zum Knoten, und die Mittellinie der Straße setzt sich zwischen den Ästen fort (auf der Mitte der Innenkanten), bis die
+  dunkle Trennung beginnt (bleiben die Äste dicht beieinander, über die ganze Gabelung). **G2:** Art der Linie = die der Straße: bis 3
+  Fahrstreifen eine Leitlinie (`mitte`), ab 4 Z 295 als Doppellinie (`mitte-voll`, Linienmitten ±0,12 m); ohne Fahrstreifenangabe keine
+  Linie. **G3:** die dunkle Trennung (Nase) beginnt an der ersten OSM-Insel (`inseln`) auf der Mitte zwischen den Ästen (bis 60 m); bis dahin
+  ist die Fläche Fahrbahn und die Mittellinie läuft. Ohne Insel beginnt sie dort, wo die Innenkanten 2 m auseinanderliegen. Zähler `z_gabel_*`
+  nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar),
+  `z_gabel_ohne_trennung` und `z_gabel_insel_bestimmt_die_trennung`.
+- Weitere Markierungsregeln nach `docs/recherche/MARKIERUNG-REGELN.md` (Navoq-Repo; Luftbildabgleich Berlin): **G4** Sperrflächen
+  (`area:highway=prohibited`, Z 298): `markierungen` `kind` `sperr` (Fläche, Rand) und `sperr-strich` (Schrägstriche, 45° zur Fahrbahnachse,
+  Abstand 1 m, mindestens 4); Leit-, Halte- und Pfeilmarkierungen laufen nicht darüber, die Mittellinie endet an ihr; Zähler `z_m_sperrflaechen`,
+  `z_m_sperr_striche`. Ältere Apps kennen `sperr` nicht und zeichnen nichts. **G6** `lane_markings=no`: keine Leit- und Mittellinien (Zähler
+  `z_m_linien_ohne_markierung`), `lane_markings=yes` ohne `lanes`: zwei Fahrstreifen. **G7** ohne `lanes` und `lane_markings` und mit `width` unter
+  7 m keine geschätzte Mittellinie. **G8** liegt `railway=tram` auf mindestens der Hälfte der Achse (höchstens 1,5 m daneben), gibt es keine
+  Mittellinie (`z_m_mitte_im_gleis`). **G9** Einmündung einer Nebenstraße (drei Arme, zwei gegenläufig; ohne Ampel, Übergang, Stoppschild,
+  Haltelinie): die Mittellinie läuft durch, Z 295 (`mitte-voll`) wird über Breite der Nebenstraße plus 3 m je Seite zur Leitlinie (`mitte`).
+  **G10** Radfahrstreifen: über die Einmündung auf der Seite des Radstreifens läuft der Breitstrich als `rad` mit `unterbr`=1 weiter (0,5 m Strich,
+  0,5 m Lücke strichelt der Stil; `z_m_rad_unterbrochen_einmuendung`).
+- F275-Reste (Luftbildabgleich, 16.12.): **lanes gegen width** – verlangt `lanes` × 2,75 m mehr als `width` + 1 m hergibt, gilt `lanes` als unsicher, es
+  zählt, was die Breite hergibt (mindestens ein Streifen je Richtung); Zähler `z_m_lanes_unplausibel`. Ohne `width` keine Aussage. **Gabel-Mittellinie**
+  ist wie die der Straße eine Linie (`mitte` bzw. `mitte-voll`; keine zwei Linien ±0,12 m mehr – der Stil zeichnet `mitte-voll` durchgezogen), beginnt
+  am Ende der Straßen-Mittellinie (seitlicher Versatz, z. B. durch `placement`, wird über 15 m zurückgeführt; `z_m_gabel_mitte_angeschlossen`).
+- Prüfung je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere, keine
+  Mittellinie zwischen den Ästen in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der
+  Fläche zwischen den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Mittellinie oder mit
+  Knick, kein Strichstummel abseits des Knotens). Es gibt keine Ausweichform: Eine Gabel, die eine Regel nicht besteht, bleibt wie sie ist
+  und wird gemeldet: `z_m_gabel_geprueft`, `z_m_gabel_pruef_durchgefallen`, `z_m_gabel_pruef_<regel>` und `z_m_gabel_pruef_funde`
+  („Knoten:Regel:Breitengrad:Längengrad“, kommagetrennt). Den D0-Trichter und die „ruhige“ Form gibt es nicht mehr. Fahrbahnstücke gleicher Breite und Klasse an einem Wegwechsel
+  (kein Abzweig, Knick höchstens 25°) sind eine Linie (`z_m_fahrbahn_verbunden`): keine Stufe in der Außenkante. Der Rand auf Brücken
+  bleibt und trägt `bruecke`=1 (der Straßenraum zeichnet dort kein Band).
+
 ### strassenrand.mbtiles (Fassung 1; metadata `fassung`=1, W12 „Verkehrszeichen“)
 Datei in jedem Länderpaket (`werkzeuge/strassenrand.py`, in `daten-lauf.sh` immer; Berlin ~1,8 MB, ~12 s), wie
 `gebaeude.mbtiles` in `kartendaten/details/<land>/`, vom Kern unter `/strassenrand/{z}/{x}/{y}.pbf` (nur Zoom 16, TMS;

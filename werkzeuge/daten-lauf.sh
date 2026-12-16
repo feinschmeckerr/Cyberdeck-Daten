@@ -31,6 +31,9 @@
 #                 Paket ohne die Datei).
 #                 Standard ist die schlanke Datei (gleicher Inhalt für die App, ~81 statt ~180 MB, gz ~29 statt ~53 MB; Nebengebäude
 #                 ohne Haus der App entfallen). Die volle nur mit --objektakte-voll oder CYBERDECK_OBJEKTAKTE_SCHLANK=0.
+#   Abdeckung (F272, 15.12.2026): werkzeuge/abdeckung.py legt jede OSM-Autostraße, auch Baustellen, gegen das fertige Fahrbahnband
+#                 und schreibt Wege/km ohne Band in den Bericht; über der Schwelle (0,5 %) warnt der Lauf, ohne abzubrechen.
+#                 Aus mit CYBERDECK_ABDECKUNG=0.
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
 #   --nur-pruefen nur Voraussetzungen, App-Repo, Netz und Tests prüfen – nichts laden, nichts bauen
 #   --trocken     nur zeigen, was laufen würde
@@ -346,6 +349,22 @@ land_bauen() {
       || { cat "$AUSGABE/berichte/$land.md"; fehler "$land: Gegenprobe der Gebäudekacheln"; }
     grep -E "^\| .(highway=elevator|railway=platform)|^Rolltreppen \(nachher|^Gebäudeteile in Zoom" "$AUSGABE/berichte/$land.md" \
       | tee -a "$PROTOKOLL" || true
+  fi
+  # F272 (15.12.2026): jede OSM-Autostraße, auch Baustellen, gegen das fertige Fahrbahnband legen. Steigt der Anteil ohne
+  # Band über die Schwelle, warnt der Lauf (Bericht und Protokoll), bricht aber nicht ab. Aus mit CYBERDECK_ABDECKUNG=0.
+  if [ "${CYBERDECK_ABDECKUNG:-1}" != 0 ] && { [ "$TROCKEN" = 1 ] || [ -f "$arbeit/ergebnis/strassenraum.mbtiles" ]; }; then
+    sag "== Abdeckung des Straßenraums (abdeckung.py)"
+    if [ "$TROCKEN" = 1 ]; then
+      sag "→ $PY $WERKZEUGE/abdeckung.py $k/osm/$land-latest.osm.pbf $arbeit/ergebnis/strassenraum.mbtiles >> $AUSGABE/berichte/$land.md"
+    else
+      { echo; "$PY" "$WERKZEUGE/abdeckung.py" "$k/osm/$land-latest.osm.pbf" "$arbeit/ergebnis/strassenraum.mbtiles"; } \
+        >> "$AUSGABE/berichte/$land.md" 2> "$arbeit/abdeckung.warnung" || warnung "$land: Abdeckung des Straßenraums nicht geprüft"
+      if [ -s "$arbeit/abdeckung.warnung" ]; then
+        while IFS= read -r zeile; do warnung "$land: $zeile"; done < "$arbeit/abdeckung.warnung"
+      else
+        sag "   Abdeckung ok (Bericht: berichte/$land.md)"
+      fi
+    fi
   fi
   paket_packen "$land" "$arbeit/ergebnis"
   [ "$BEHALTEN" = 1 ] || lauf rm -rf "$arbeit" "$k/osm/$land-latest.osm.pbf"
