@@ -932,9 +932,12 @@ def pfeil(spitze, u, art):
 # ---------- F279 (15.12.2026): Pfeile als gefüllte Flächen – Vorschau, Standard bleibt die Linienform ----------
 # Drei Formen (Schalter --pfeilform=linie|rms|apple, Standard linie = die heutigen Strichfiguren):
 #   rms    nach den Richtlinien für Markierungen (RMS, Zeichen 297): schlanker Schaft, gefüllte Spitze, geschwungener
-#          Abbiegeast. Länge 5 m (innerorts; so auch in Herstellerkatalogen, z. B. Ziegler 5000 mm). Die übrigen Maße
-#          (Schaft 0,25 m, Spitze 1,1 m breit und 1,3 m lang, Abbiegewinkel 38°/20°) sind eine SCHÄTZUNG: der Text der RMS
-#          ließ sich nicht abrufen; vor der Übernahme mit dem Maßblatt der RMS (FGSV, Teil 1, Pfeile) abgleichen.
+#          Abbiegeast. Länge 5,0 m auf Straßen außer Autobahnen (7,5 m, 50 % länger und 20 % breiter) und 3,0 m auf Radfahrstreifen: DVR/DSGS-
+#          Leitfaden Fahrbahnmarkierungen 2014, Anhang A2 „Wichtige Abmessungen aus den RMS (Teil 1)“, Zeichen 297 (BELEGT; Radfahrstreifen-Pfeile
+#          bauen wir nicht). Die übrigen Maße (Schaft 0,25 m, Spitze 1,1 m breit und 1,3 m lang, Abbiegewinkel 38°/20°) sind eine ANNAHME: die
+#          Zeichnung des Leitfadens liegt nicht als Text vor, und das Luftbild (TrueDOP, 0,2 m je Bildpunkt) löst eine Spitze von ~1 m nicht
+#          messbar auf (Versuch 16.12.: an 48 Pfeilorten in Berlin war kein Pfeil eindeutig vermessbar: Schatten, Fahrzeuge, Leitlinien dort). Vor
+#          der Übernahme mit dem Maßblatt der RMS (FGSV, Teil 1) abgleichen. Der Rand des Abbiegeasts ist am Kachelraster (0,09 m bei Zoom 16) etwas gestuft.
 #   apple  kürzer und kräftiger wie in Apple Karten: Länge 3,4 m, Schaft 0,5 m, Spitze 1,4 m breit und 1,1 m lang (Schätzung
 #          nach dem Bildeindruck, keine Messung).
 # Die Flächen kommen als kind „pfeil-flaeche“ (ein Ring je Teil des Pfeils) in die Ebene markierungen; ein älterer Stil
@@ -947,7 +950,19 @@ PFEIL_FORMEN = {
 }
 
 
-def _bezier(p0, p1, p2, p3, n=12):
+def _versetzen_glatt(pfad, d):
+    """Pfad um d nach rechts versetzen, mit der Normalen aus den Nachbarpunkten (kein Eckenversatz wie bei versetzen(): die Kurve des
+    Abbiegeasts bleibt glatt und der Rand wellt nicht, F279-Rückmeldung 16.12.); die Länge am Anfang und Ende bleibt erhalten."""
+    aus = []
+    for i, q in enumerate(pfad):
+        a_ = pfad[max(i - 1, 0)]
+        b_ = pfad[min(i + 1, len(pfad) - 1)]
+        n = math.hypot(b_[0] - a_[0], b_[1] - a_[1]) or 1.0
+        aus.append((q[0] + d * (b_[1] - a_[1]) / n, q[1] - d * (b_[0] - a_[0]) / n))
+    return aus
+
+
+def _bezier(p0, p1, p2, p3, n=24):
     return [tuple((1 - u) ** 3 * a + 3 * (1 - u) ** 2 * u * b + 3 * (1 - u) * u * u * c + u ** 3 * d
                   for a, b, c, d in zip(p0, p1, p2, p3)) for u in (j / n for j in range(n + 1))]
 
@@ -959,7 +974,7 @@ def _pfeil_ring(pfad, breite, spitze_b, spitze_l):
     d = ((b[0] - a[0]) / n, (b[1] - a[1]) / n)
     senkrecht = (-d[1], d[0])
     spitze = (b[0] + d[0] * spitze_l, b[1] + d[1] * spitze_l)
-    seite_a, seite_b = versetzen(pfad, -breite / 2), versetzen(pfad, breite / 2)      # versetzen: positiv = rechts; hier (f, q) mit q nach links
+    seite_a, seite_b = _versetzen_glatt(pfad, -breite / 2), _versetzen_glatt(pfad, breite / 2)      # positiv = rechts; hier (f, q) mit q nach links
     ecke_a = (b[0] + senkrecht[0] * spitze_b / 2, b[1] + senkrecht[1] * spitze_b / 2)
     ecke_b = (b[0] - senkrecht[0] * spitze_b / 2, b[1] - senkrecht[1] * spitze_b / 2)
     return seite_a + [ecke_a, spitze, ecke_b] + seite_b[::-1]
