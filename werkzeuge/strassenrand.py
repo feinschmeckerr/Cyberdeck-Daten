@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 
 from strassenraum import (gabel_profile, gabel_versatz, sammeln, placement_lage, versatz_mit_rampe, BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, band_m, ebene, global_, glaetten, kachel_xy,
-                          laengen, linie_befehle, lokal, meter_je_grad, stueck, versetzen, varint, zickzack, zuschneiden)
+                          laengen, linie_befehle, lokal, meter_je_grad, stueck, unterirdisch, versetzen, varint, zickzack, zuschneiden)
 
 FASSUNG = 1
 ZOOM = 16
@@ -196,6 +196,12 @@ def zeichen_lesen(wert):
 
 # ---------- Lesen ----------
 
+def ohne_band(tags):
+    """F295: Brücken und Tunnel bekommen im Straßenraum kein Fahrbahnband (strassenraum.unterirdisch) – dann auch keine Halteverbotsränder:
+    sie lagen sonst ohne Band im Leeren oder quer über dem Band darunter (ein Drittel der „daneben/ohne Band“-Fälle)."""
+    return unterirdisch(tags)
+
+
 def lesen(pfad, geteilt=None):
     """OSM → (rand, punkte, zaehler). rand: [(merkmale, [(lon, lat), …])], punkte: [(merkmale, (lon, lat))]."""
     import osmium
@@ -278,7 +284,8 @@ def lesen(pfad, geteilt=None):
                 if any(BEWOHNER.search(t.get(f"parking:{s}:restriction:conditional") or "") for s in ("left", "right", "both")):
                     z["bewohner"] += 1
                 return
-            if t.get("tunnel") not in (None, "no") or t.get("covered") == "yes":
+            if ohne_band(t):
+                z["ohne_band_bruecke_tunnel"] = z.get("ohne_band_bruecke_tunnel", 0) + 1
                 return
             z["wege"] += 1
             xy, bezug = lokal([o for _, o in lage])

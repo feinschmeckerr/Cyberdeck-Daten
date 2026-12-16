@@ -101,6 +101,15 @@ class Zeichen(unittest.TestCase):
         self.assertEqual(rd.zeichen_lesen(""), [])
 
 
+class OhneBand(unittest.TestCase):
+    def test_bruecken_und_tunnel_haben_kein_band_und_keinen_rand(self):
+        self.assertTrue(rd.ohne_band({"highway": "residential", "bridge": "yes"}))
+        self.assertTrue(rd.ohne_band({"highway": "primary", "tunnel": "yes"}))
+        self.assertTrue(rd.ohne_band({"highway": "primary", "covered": "yes"}))
+        self.assertFalse(rd.ohne_band({"highway": "residential", "bridge": "no"}))
+        self.assertFalse(rd.ohne_band({"highway": "residential"}))
+
+
 class Kacheln(unittest.TestCase):
     def test_rand_und_zeichen_in_der_kachel(self):
         rand = [({"kind": "halten", "zeit": 1, "z": "Mo-Fr 07:00-17:00", "seite": "rechts"},
