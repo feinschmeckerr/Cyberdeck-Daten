@@ -118,7 +118,7 @@ class DatenLauf(unittest.TestCase):
         return {**os.environ, "PYTHON": sys.executable, "CYBERDECK_GEOFABRIK": self.quelle.as_uri(),
                 "CYBERDECK_OSMFR": (self.quelle / "fehlt.pbf").as_uri(),
                 "CYBERDECK_VG250": (self.quelle / "fehlt.zip").as_uri(), "CYBERDECK_APP": "", "CYBERDECK_AUSGABE": "",
-                "CYBERDECK_OHNE_TESTS": "1"}  # die Tests laufen schon – nicht im Lauf noch einmal
+                "CYBERDECK_OHNE_TESTS": "1", "CYBERDECK_OBJEKTAKTE": "0"}  # die Tests laufen schon – nicht im Lauf noch einmal
 
     def test_lauf_und_release_trocken(self):
         ausgabe = self.ordner / "aus"
@@ -174,11 +174,11 @@ class DatenLauf(unittest.TestCase):
         trocken = subprocess.run(["bash", str(DATEN / "werkzeuge" / "daten-lauf.sh"), "--land", "berlin", "--app",
                                   str(self.app), "--ausgabe", str(self.ordner / "aus"), "--trocken", "--welt", "--fahrplan",
                                   "--lod2"], capture_output=True, text=True,
-                                 env={**self.umgebung(), "PATH": os.environ["PATH"]})
+                                 env={**self.umgebung(), "PATH": os.environ["PATH"], "CYBERDECK_OBJEKTAKTE": "1"})
         # --welt braucht Node ≥ 22; ohne Node scheitert es mit klarer Meldung
         if shutil.which("node"):
             self.assertEqual(trocken.returncode, 0, trocken.stdout[-2000:] + trocken.stderr[-2000:])
-            for wort in ("bahnhof.py", "gebaeudeteile.py", "welt-osm.mjs", "oepnv-erzeugen.py", "lod2-dach-erzeugen.py"):
+            for wort in ("bahnhof.py", "gebaeudeteile.py", "objektakte.py", "welt-osm.mjs", "oepnv-erzeugen.py", "lod2-dach-erzeugen.py"):
                 self.assertIn(wort, trocken.stdout)
             self.assertFalse((self.ordner / "aus").exists())     # trocken: nichts angelegt
         else:

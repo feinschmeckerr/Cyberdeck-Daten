@@ -22,7 +22,12 @@ QUELLEN = ("© OpenStreetMap-Mitwirkende, ODbL 1.0 (https://www.openstreetmap.or
            "3D-Dächer Berlin (lod2-berlin): Senatsverwaltung für Stadtentwicklung, Bauen und Wohnen Berlin, LoD2, "
            "dl-de/zero-2.0 (https://www.govdata.de/dl-de/zero-2-0); "
            "3D-Dächer Brandenburg (lod2-brandenburg): © GeoBasis-DE/LGB, dl-de/by-2.0 (https://www.govdata.de/dl-de/by-2-0), "
-           "vereinfacht")
+           "vereinfacht; "
+           "Objektakte Berlin (objektakte.sqlite): Geoportal Berlin – ALKIS-Gebäude, Umweltatlas (Solarpotenzial, Gebäudehöhen, "
+           "Photovoltaik), Denkmale, Adressen, Schulen, Kitas, Krankenhäuser, Pflegeeinrichtungen, Unterkünfte (LAF), Feuerwehr, "
+           "Apotheken, Anlagen nach BImSchG, dl-de/zero-2.0 (https://www.govdata.de/dl-de/zero-2-0); "
+           "Zensus 2022 (Gitterzellen 100 m): © Statistische Ämter des Bundes und der Länder, 2024/2025, dl-de/by-2-0 "
+           "(https://www.govdata.de/dl-de/by-2-0), Werte durch das Geheimhaltungsverfahren verändert")
 
 # Was in den Dateien eines Pakets steckt (Feld „art“ je Datei bzw. je Zusatzpaket) – für neuere Apps
 ARTEN = {
@@ -38,6 +43,9 @@ ARTEN = {
     "eingaenge": {"name": "Eingänge", "fassung": 2, "inhalt": "zusätzlich ebene, strasse, hausnummer, plz, ort, einheit, breite_m, hoehe_m"},
     "objekt": {"name": "Objektakte", "fassung": 1,
                "inhalt": "Einspeisung, Feuermelder, Rettungspunkt, Sammelplatz, Zufahrt, Durchfahrt, Tiefgarage, Parkhaus, Einfahrt, PV"},
+    "objektakte": {"name": "Objektakte öffentlich", "fassung": 1, "nur": ["berlin"],
+                   "inhalt": "Kataster je Haus (Funktion, Geschosse, Name, Höhe, Hochhaus, Denkmal), Einrichtungen mit Plätzen, "
+                             "Photovoltaik, Zensus-Gitter 100 m, Eingangsklassen, Feuerwehrbezug (Hydranten, Zufahrten)"},
     "lod2": {"name": "3D-Dächer (LoD2)", "fassung": 2, "inhalt": "Höfe richtig zerlegt", "optional": True,
              "nur": ["berlin", "brandenburg"]},
     "strassenrand": {"name": "Straßenrand", "fassung": 1,
