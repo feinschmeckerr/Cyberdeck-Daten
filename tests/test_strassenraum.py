@@ -1818,3 +1818,18 @@ class MarkierungsRegeln(unittest.TestCase):
         self.assertEqual(z["gabel_mitte_angeschlossen"], 1)
         fern = sr._an_strassenmitte(gabel, [[gl(-30, 12), gl(0, 12)]], {})    # zu weit weg: unverändert
         self.assertEqual(fern, gabel)
+
+
+# ---------- D1c (16.12.2026): Rückschritte aus dem Berlin-Lauf D1b ----------
+
+
+class RadfahrstreifenInTurnLanes(unittest.TestCase):
+    def test_ueberschuss_in_turn_lanes_ist_der_radfahrstreifen(self):
+        t = {"highway": "secondary", "lanes": "3", "oneway": "yes", "turn:lanes": "none|none|none|right", "cycleway:right": "lane"}
+        self.assertEqual(sr.spuren(t), (3, 0))                               # vorher (4, 0): Band 3,25 m zu breit, mit placement 7,4 m daneben
+        self.assertEqual(sr.spuren({k: v for k, v in t.items() if k != "cycleway:right"}), (4, 0))   # ohne Radfahrstreifen gilt weiter turn:lanes
+        zwei = {"highway": "secondary", "lanes": "3", "lanes:forward": "2", "lanes:backward": "1", "turn:lanes:forward": "left|none|none",
+                "cycleway:both": "lane"}
+        self.assertEqual(sr.spuren(zwei), (2, 1))
+        aus, z = sr.markierungen_bauen(roh(strassen=[weg(t, [(1, -60, 0), (2, 60, 0)])]), set())
+        self.assertEqual((z["pfeile"], z["pfeil_ohne_passende_zahl"]), (0, 1))      # welcher Eintrag der Radfahrstreifen ist, steht nicht da: keine Pfeile

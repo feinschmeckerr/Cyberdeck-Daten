@@ -880,6 +880,20 @@ def zufahrt_achse(xy, s, wo, vorwaerts, lang=6.0):
     if abs(hinten - innen) >= 1.0:
         a, b = punkt_bei(xy, s, hinten), punkt_bei(xy, s, innen)
     else:                                            # am Wegrand: die Sehne nach vorn nehmen
+    # D1c: lanes zählt nur Fahrstreifen für Kraftfahrzeuge, die Schlüssel …:lanes zählen den Radfahrstreifen mit (OSM-Wiki „Lanes“, Beispiel
+    # lanes=3 mit turn:lanes=left|through|through|right und cycleway:lanes=no|no|lane|no; gelesen 16.12.2026). Hat turn:lanes genau so viele
+    # Einträge mehr, wie der Weg Radfahrstreifen hat, ist der Überschuss der Radfahrstreifen – die Zahl aus lanes bleibt. Welcher Eintrag der
+    # Radfahrstreifen ist, steht nur in bicycle:lanes/cycleway:lanes; ohne sie bleiben die Pfeile dieses Wegs weg (gezählt), statt zu raten.
+    rad_ = rad_seiten(tags)
+    if eins:
+        if t_vor and n is not None and rad_ and t_vor - n == len(rad_):
+            t_vor = None
+    else:
+        v_, r_ = _zahl(tags.get("lanes:forward")), _zahl(tags.get("lanes:backward"))
+        if t_vor and v_ is not None and "right" in rad_ and t_vor - v_ == 1:
+            t_vor = None
+        if t_rueck and r_ is not None and "left" in rad_ and t_rueck - r_ == 1:
+            t_rueck = None
         a, b = punkt_bei(xy, s, innen), punkt_bei(xy, s, min(max(innen + vz * lang, 0.0), ende))
     ort = punkt_bei(xy, s, innen)
     if a is None or b is None or ort is None:
