@@ -123,13 +123,17 @@ def kachel_linien(daten):
                     typ = v
                 elif n == 4:
                     geo = v
-            if typ != 2:
+            if typ not in (2, 3):
                 continue
             befehle, i = [], 0
             while i < len(geo):
                 t, i = _varint(geo, i)
                 befehle.append(t)
             merkmale = {schluessel[a]: werte[b] for a, b in zip(tags[0::2], tags[1::2])}
+            if typ == 3:                      # Flächen: nur die Füllflächen der Gabelungen (kind platz) – sie decken kurze Äste ohne Linienband
+                if name == "markierungen" and merkmale.get("kind") == "platz":
+                    aus.setdefault("platz_flaechen", []).append((merkmale, _linien(befehle)))
+                continue
             aus.setdefault(name, []).append((merkmale, _linien(befehle)))
     return aus
 
@@ -159,6 +163,17 @@ class Gitter:
         return False
 
 
+def _im_ring(p, ring):
+    """Strahlverfahren: liegt p im Ring (Kachelkoordinaten)?"""
+    drin, j = False, len(ring) - 1
+    for i, (xi, yi) in enumerate(ring):
+        xj, yj = ring[j]
+        if (yi > p[1]) != (yj > p[1]) and p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi:
+            drin = not drin
+        j = i
+    return drin
+
+
 class Kacheln:
     def __init__(self, pfad):
         self.db = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
@@ -175,7 +190,8 @@ class Kacheln:
                 ebenen = kachel_linien(zeile[0])
                 band = [t for m, teile in ebenen.get("markierungen", []) if m.get("kind") == "fahrbahn" for t in teile]
                 linie = [t for m, teile in ebenen.get("strassen", []) if m.get("kind") in KLASSE_M for t in teile]
-                self.zwischen[(x, y)] = (Gitter(band), Gitter(linie))
+                flaechen = [t for m, teile in ebenen.get("platz_flaechen", []) for t in teile if len(t) >= 3]
+                self.zwischen[(x, y)] = (Gitter(band), Gitter(linie), flaechen)
             if len(self.zwischen) > 8:             # jede Kachel wird nur einmal gebraucht (siehe pruefen)
                 self.zwischen.pop(next(iter(self.zwischen)))
         return self.zwischen[(x, y)]
@@ -188,7 +204,10 @@ class Kacheln:
             return False
         einheit = 40075016.686 * math.cos(math.radians(lat)) / (1 << 16) / 4096
         p = (round((fx - x) * 4096), round((fy - y) * 4096))
-        return (g[0] if mit_band else g[1]).nah(p, TOLERANZ_M / einheit)
+        if (g[0] if mit_band else g[1]).nah(p, TOLERANZ_M / einheit):
+            return True
+        # Gabeläste (F275) liegen auf kurzen Wegen ganz in einer Fläche (Anlauf-Band als platz), ohne Linienband
+        return mit_band and any(_im_ring(p, ring) for ring in g[2])
 
 
 # ---------- OSM lesen und Proben legen ----------
@@ -270,7 +289,7 @@ def pruefen(pfad_osm, pfad_kacheln):
         if g is None:
             continue
         for nr, px, py, r in proben_:
-            if (g[0] if wege[nr][5] else g[1]).nah((px, py), r):
+            if (g[0] if wege[nr][5] else g[1]).nah((px, py), r) or (wege[nr][5] and any(_im_ring((px, py), ring) for ring in g[2])):
                 gedeckt[nr] += 1
     kacheln.db.close()
     ohne = []
