@@ -38,8 +38,16 @@ ERZEUGER = {
                  'db.execute("INSERT INTO orte VALUES (\'Musterhalt\')"); db.commit()',
     "suchwoerter": 'db = sqlite3.connect(K / "suchwoerter.sqlite"); db.execute("CREATE TABLE w (w)"); db.commit()',
     "strassennetz": '(K / "strassennetz").mkdir(); (K / "strassennetz/info.json").write_text("{}"); '
-                    '(K / "strassennetz/kanten_a.u1").write_bytes(bytes(3)); '
-                    '(K / "strassennetz/kanten_b.i4").write_bytes(bytes(12))',
+                    '(K / "strassennetz/kanten_a.u1").write_bytes(bytes(1)); '
+                    '(K / "strassennetz/kanten_b.i4").write_bytes(bytes(4)); '
+                    # Spalten, die strassennetz_zusatz.py liest: eine Kante mit zwei Stützpunkten
+                    'import struct; i4 = lambda *w: struct.pack("<%di" % len(w), *w); '
+                    'S = K / "strassennetz"; '
+                    '(S / "ref_lat.i4").write_bytes(i4(500000000, 500010000)); (S / "ref_lon.i4").write_bytes(i4(100000000, 100000000)); '
+                    '(S / "kanten_ref_i.i4").write_bytes(i4(0)); (S / "kanten_ref_j.i4").write_bytes(i4(1)); '
+                    '(S / "kanten_von.i4").write_bytes(i4(0)); (S / "kanten_nach.i4").write_bytes(i4(1)); '
+                    '(S / "kanten_klasse.u1").write_bytes(bytes([11])); (S / "kanten_flags.u1").write_bytes(bytes([1])); '
+                    '(S / "kanten_tempo.u1").write_bytes(bytes([30]))',
     "merkmale": textwrap.dedent('''\
         db = sqlite3.connect(K / "merkmale.sqlite")
         db.execute("CREATE TABLE m (id INTEGER PRIMARY KEY, typ TEXT, name TEXT, breite REAL, laenge REAL, osm_typ TEXT, "
