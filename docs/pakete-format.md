@@ -90,6 +90,20 @@ ohne `syn`: der Weg footway=crossing wie in OSM. Ebene `inseln` (Flächen, Auße
 Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken. metadata: `uebergaenge`, `zebra`, `ampel`,
 `markiert`, `errechnet`, `inseln`, `kacheln`, `z_*` (Zähler des Laufs), `json` (vector_layers).
 
+Änderungen D1 (16.12.2026, alle additiv; ältere Apps übergehen Unbekanntes):
+- `uebergaenge`: neue Art `querung` = `crossing=uncontrolled` ohne Markierungsangabe auf Fahrbahnen unter 8,5 m Bandbreite (Nebenstraßen);
+  darüber bleibt es `markiert`. Ein Übergangsweg mit `crossing=unmarked` oder `crossing:markings=no` schlägt den Punkt. Ältere Apps
+  filtern auf `ampel|markiert` und zeichnen `querung` nicht. Übergänge enden am gezeichneten Band (Zähler `z_uebergang_gekappt`,
+  `z_uebergang_ohne_band`); metadata `querung` zählt sie.
+- `markierungen` (Stufe C, `--markierungen`): `kind` = `fahrbahn` (Band, `b` m), `platz`, `leit`, `mitte`, `mitte-voll`, `rad`,
+  `radstreifen`, `halt`, `pfeil`, `pfeil-flaeche`. Pfeile: Standard ist seit D1 die Flächenform nach RMS (`--pfeilform=rms`, metadata
+  `pfeilform`): je Pfeil Flächen `pfeil-flaeche` und daneben die Strichform `pfeil` mit `fl`=1 (für ältere Apps; der neue Stil blendet
+  Striche mit `fl` aus). `--pfeilform=linie` erzeugt nur Striche ohne `fl`. Die RMS-Maße (Schaft, Spitze, Abbiegewinkel) sind geschätzt.
+- Gabelungen (F275 neu): keine Kreuzungsfläche und kein Trichter; die ungeteilte Fahrbahn läuft durch, ab dem Teilungspunkt weiten sich zwei
+  Einbahn-Äste stetig auf den echten Wegabstand (Bänder als `platz`-Flächen am Anfang, dann `fahrbahn`). Zwischen den Ästen trennt eine
+  Doppellinie (`mitte-voll`, nur Straßen ab 7 m), bei mindestens 2 m Abstand der Innenkanten ein dunkler Mittelstreifen. Zähler `z_gabel_*`
+  nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar).
+
 ### strassenrand.mbtiles (Fassung 1; metadata `fassung`=1, W12 „Verkehrszeichen“)
 Datei in jedem Länderpaket (`werkzeuge/strassenrand.py`, in `daten-lauf.sh` immer; Berlin ~1,8 MB, ~12 s), wie
 `gebaeude.mbtiles` in `kartendaten/details/<land>/`, vom Kern unter `/strassenrand/{z}/{x}/{y}.pbf` (nur Zoom 16, TMS;
