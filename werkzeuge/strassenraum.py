@@ -1594,6 +1594,7 @@ GABEL_LUECKE_M2 = 0.15       # so viel unbedeckte Fläche in der Fläche zwische
 GABEL_INSEL_ENDE_PUNKTE = 3  # die letzten 3 m der Doppellinie dürfen an eine Mittelinsel stoßen (dort beginnt die bauliche Trennung)
 GABEL_GEDRAENGT_M = 1.0      # andere Längslinien liegen mindestens so weit von der Doppellinie entfernt (sonst wirkt es durcheinander)
 GABEL_KNICK_GRAD = 20.0      # eine Längslinie knickt im Umfeld der Gabelung nirgends stärker ab (Strecken ab 1 m; die Doppellinie ist auf 1 m verdichtet)
+GABEL_KEIL_MAX_M = 3.5        # Keile am Gabelknoten bis zu diesem Abstand der Bandecken werden gefüllt
 GABEL_ABSATZ_M = 0.6         # die Doppellinie beginnt höchstens so weit seitlich vom Ende der Mittellinie der Straße
 GABEL_NAHT_LAENGE_M = 1.6    # so lange Naht ohne Überlappung zwischen zwei Flächen (Haarlinie in der Darstellung) im Umfeld der Gabelung
 GABEL_KREUZUNG_PUFFER_M = 3.0   # die Kreuzungsfläche reicht so weit über die halbe Breite hinaus (Fächer, Keile)
@@ -2562,7 +2563,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, ruhig, pruefen):
                 ring_l.append((p_[0] + (pl_[0] - p_[0]) * h_, p_[1] + (pl_[1] - p_[1]) * h_))
                 ring_r.append((p_[0] + (pr_[0] - p_[0]) * h_, p_[1] + (pr_[1] - p_[1]) * h_))
             aus.append(("platz", global_(ring_l + ring_r[::-1], bezug), (round(breite, 2), hw) + ((1,) if bau else ())))
-            gabel_ecken.setdefault(refs[0] if am_anfang else refs[-1], []).extend(global_([ring_l[0], ring_r[0]], bezug))
+            gabel_ecken.setdefault(refs[0] if am_anfang else refs[-1], {"ast": [], "strasse": []})["ast"].extend(global_([ring_l[0], ring_r[0]], bezug))
             if am_anfang:
                 von = max(von, s_g - 0.5)
             else:
@@ -2575,8 +2576,8 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, ruhig, pruefen):
                 if p0 and p1:
                     dv = _unit((p1[0][0] - p0[0][0], p1[0][1] - p0[0][1]))
                     if dv:
-                        gabel_ecken.setdefault(ref_, []).extend(global_([(p0[0][0] - dv[1] * breite / 2, p0[0][1] + dv[0] * breite / 2),
-                                                                         (p0[0][0] + dv[1] * breite / 2, p0[0][1] - dv[0] * breite / 2)], bezug))
+                        gabel_ecken.setdefault(ref_, {"ast": [], "strasse": []})["strasse"].extend(
+                            global_([(p0[0][0] - dv[1] * breite / 2, p0[0][1] + dv[0] * breite / 2), (p0[0][0] + dv[1] * breite / 2, p0[0][1] - dv[0] * breite / 2)], bezug))
         teil = stueck(xy, s, von, bis)
         extra = (round(breite, 2), hw, 1) if bau else (round(breite, 2), hw)
         if len(teil) >= 2:
@@ -2915,15 +2916,19 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, ruhig, pruefen):
             zusatz = SCHUTZ if ex[seite] == "advisory" else None
             linie("rad", kante + vz * RAD_LINIE_M / 2, extra=zusatz, aussen=True, seite=vz)
             streifen(kante + vz * RAD_M / 2, zusatz, seite=vz)
-    # F275 neu: Knotenfläche – Hülle der Bandecken von Straße und Ästen am Knoten; sie füllt die Keile, die an einem Knick der Außenkante offen blieben
+    # F275 neu: Keile am Knoten – zwischen dem Ende des Straßenbands und dem Anfang eines Astbands bleibt an einem Knick der Außenkante ein
+    # Dreieck offen (Knoten, Ecke der Straße, Ecke des Asts); es wird gefüllt, wenn die beiden Ecken höchstens GABEL_KEIL_MAX_M auseinanderliegen
     for ref_, ecken_ in gabel_ecken.items():
-        if len(ecken_) >= 6:
-            lon_c, lat_c = ecken_[0]
-            my_c, mx_c = meter_je_grad(lat_c)
-            huelle = _konvexe_huelle([((lo - lon_c) * mx_c, (la - lat_c) * my_c) for lo, la in ecken_])
-            if len(huelle) >= 3:
-                aus.append(("platz", [(lon_c + x / mx_c, lat_c + y / my_c) for x, y in huelle], None))
-                z["gabel_knotenflaeche"] = z.get("gabel_knotenflaeche", 0) + 1
+        if ref_ not in knoten or not ecken_["strasse"]:
+            continue
+        lon_c, lat_c = knoten[ref_][0], knoten[ref_][1]
+        my_c, mx_c = meter_je_grad(lat_c)
+        km = lambda p_: ((p_[0] - lon_c) * mx_c, (p_[1] - lat_c) * my_c)
+        for ca in ecken_["ast"]:
+            cs = min(ecken_["strasse"], key=lambda c_: math.hypot(km(c_)[0] - km(ca)[0], km(c_)[1] - km(ca)[1]))
+            if 0.05 < math.hypot(km(cs)[0] - km(ca)[0], km(cs)[1] - km(ca)[1]) <= GABEL_KEIL_MAX_M:
+                aus.append(("platz", [(lon_c, lat_c), cs, ca], None))
+                z["gabel_keil"] = z.get("gabel_keil", 0) + 1
     # F275 neu: die Mittellinie der Straße läuft zwischen den Ästen bis zur Nase weiter
     for k, v in gabel_info.items():
         if k[0] == "mitte":
