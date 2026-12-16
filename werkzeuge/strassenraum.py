@@ -3085,7 +3085,8 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                     za = zufahrt_achse(xy, s, wo_, vorwaerts)
                     if za is None:
                         return None
-                    (px_, py_), (ux, uy) = za
+                    (px_, py_), (ux0, uy0) = za
+                    ux, uy = ux0, uy0
                     links_k, rechts_k = lage(wo_)
                     spur_k = (rechts_k - links_k) / n
                     liste, verdeckt, gesperrt_n = [], 0, 0
@@ -3257,7 +3258,25 @@ def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform=PFEI
     if furten is None:
         furten = uebergaenge_bauen(roh, geteilt)[3]
     return markierungen_bauen(roh, geteilt, furten, pfeilform)
+                        ux, uy = ux0, uy0
 
+                        if lage_ss is not None or gabel_skala:
+                            # D1c: wo die Fahrstreifen einer Insel ausweichen oder im Gabelast schmaler werden, liegt der Pfeil in der Achse
+                            # seines Fahrstreifens – Spitze und Fuß (5 m dahinter) aus derselben Rechnung wie die Leitlinien (lage), sonst
+                            # stand er gerade, während die Linien neben ihm schwenkten, und lag mit dem Fuß auf einer Linie
+                            wo_f = wo_ - 5.0 if vorwaerts else wo_ + 5.0
+                            pf_ = punkt_bei(xy, s, min(max(wo_f, 0.0), ende))
+                            if pf_ is not None:
+                                lf_, rf_ = lage(min(max(wo_f, 0.0), ende))
+                                sf_ = (rf_ - lf_) / n
+                                df_ = lf_ + (rueck + i + 0.5) * sf_ if vorwaerts else lf_ + (rueck - i - 0.5) * sf_      # rechts der Wegrichtung
+                                dt_ = d if vorwaerts else -d
+                                nx_, ny_ = (uy0, -ux0) if vorwaerts else (-uy0, ux0)                                    # rechts der Wegrichtung
+                                fuss_ = (pf_[0][0] + nx_ * df_, pf_[0][1] + ny_ * df_)
+                                spitze_ = (px_ + nx_ * dt_, py_ + ny_ * dt_)
+                                r_ = _unit((spitze_[0] - fuss_[0], spitze_[1] - fuss_[1]))
+                                if r_ and r_[0] * ux0 + r_[1] * uy0 > 0.94:               # höchstens 20° neben der Wegachse
+                                    ux, uy = r_
 
 # ---------- Runde Kurven (W90, 14.12.2026) ----------
 # Die Grundkarte (Geofabrik-Shortbread) reicht bis Zoom 14 und wird darüber nur vergrößert: Kurven aus wenigen
