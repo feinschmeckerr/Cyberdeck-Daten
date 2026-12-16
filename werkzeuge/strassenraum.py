@@ -2885,7 +2885,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
             durch: Mittellinie durch Einmündungen (G9); modus „ohne“ / „nur“: ohne bzw. nur innerhalb der Einmündungsfenster."""
             frei = frei_fuer(d, durch)
             if modus is not None:
-                fen = [f_ for f_ in fenster_merker[(round(d, 2), durch)] if fenster_seite is None or f_[2] == fenster_seite]
+                fen = [f_ for f_ in fenster_merker.get((round(d, 2), durch), ()) if fenster_seite is None or f_[2] == fenster_seite]
                 frei = _ohne(frei, fen) if modus == "ohne" else _schnitt(frei, fen)
             for von_, bis_ in frei:
                 # lange Linien teilen, im Takt der Striche (die Strichelung läuft über die Teilung weiter)

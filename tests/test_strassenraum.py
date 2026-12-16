@@ -1775,3 +1775,10 @@ class MarkierungsRegeln(unittest.TestCase):
         self.assertGreaterEqual(z["rad_unterbrochen_einmuendung"], 1)
         aus2, _z = sr.markierungen_bauen(self.einmuendung(haupt, neben_y=40), {2})      # von Norden: nicht auf der Seite des Radstreifens
         self.assertEqual([k for k, _p, e in aus2 if k == "rad" and e == sr.UNTERBR], [])
+
+    def test_kurzer_weg_zwischen_zwei_kreuzungen_mit_zwei_streifen_stuerzt_nicht_ab(self):
+        # Regression: frei_fuer() gab für kurze Wege (innen) ohne Fenster zurück; die Mittellinie mit durch=True las sie trotzdem
+        haupt = {"highway": "secondary", "lanes": "4"}
+        r = roh(strassen=[weg(haupt, [(1, -100, 0), (2, 0, 0), (3, 4, 0), (4, 100, 0)]),
+                          weg({"highway": "residential"}, [(5, 0, 40), (2, 0, 0)]), weg({"highway": "residential"}, [(6, 4, -40), (3, 4, 0)])])
+        sr.markierungen_bauen(r, set())
