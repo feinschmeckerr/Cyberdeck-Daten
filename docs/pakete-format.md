@@ -99,20 +99,22 @@ Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken
   `radstreifen`, `halt`, `pfeil`, `pfeil-flaeche`. Pfeile: Standard ist seit D1 die Flächenform nach RMS (`--pfeilform=rms`, metadata
   `pfeilform`): je Pfeil Flächen `pfeil-flaeche` und daneben die Strichform `pfeil` mit `fl`=1 (für ältere Apps; der neue Stil blendet
   Striche mit `fl` aus). `--pfeilform=linie` erzeugt nur Striche ohne `fl`. Die RMS-Maße (Schaft, Spitze, Abbiegewinkel) sind geschätzt.
-- Gabelungen (F275 neu): keine Kreuzungsfläche und kein Trichter; die ungeteilte Fahrbahn läuft durch, ab dem Teilungspunkt weiten sich zwei
-  Einbahn-Äste stetig auf den echten Wegabstand (Bänder als `platz`-Flächen am Anfang, dann `fahrbahn`). Zwischen den Ästen trennt eine
-  Doppellinie (`mitte-voll`, nur Straßen ab 7 m), bei mindestens 2 m Abstand der Innenkanten ein dunkler Mittelstreifen. Zähler `z_gabel_*`
-  nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar).
-- Prüfung und zwei Stufen je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere,
-  keine Doppellinie in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der Fläche zwischen
-  den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Doppellinie oder mit Knick,
-  kein Strichstummel). Stufe 1 (neue Form): Nase, Füllflächen und Doppellinie, nur wo wirklich eine bauliche Trennung beginnt. Alle anderen
-  Gabelungen (keine Trennung oder Prüfung nicht bestanden) bekommen Stufe 2, die „ruhige“ Form: dieselbe Fläche, aber keine Doppellinie;
-  Leit- und Mittellinien der Straße enden 10 m vor dem Knoten (auf ganze Striche gerundet, kein Strichstück unter 1,5 m), auf den Ästen
-  beginnen sie erst an der Nase; der innere Radstreifen endet mit ihnen, der äußere läuft weiter. Den D0-Trichter gibt es nicht mehr.
-  Zähler `z_m_gabel_geprueft`, `z_m_gabel_ruhig_ohne_trennung`, `z_m_gabel_rueckfall` (Stufe 2 wegen der Regeln), `z_m_gabel_rueckfall_<regel>`,
-  Knoten und Regel in `z_m_gabel_rueckfall_regeln`; besteht auch Stufe 2 eine Regel nicht: `z_m_gabel_ruhig_scheitert` (`_<regel>`, Knoten in
-  `z_m_gabel_ruhig_scheitert_knoten`). Fahrbahnstücke gleicher Breite und Klasse an einem Wegwechsel
+- Gabelungen (F275 neu; Regeln G1–G3 nach `docs/recherche/MARKIERUNG-REGELN.md` im Navoq-Repo): keine Kreuzungsfläche und kein Trichter;
+  die ungeteilte Fahrbahn läuft durch, ab dem Teilungspunkt weiten sich zwei Einbahn-Äste stetig auf den echten Wegabstand (Bänder als
+  `platz`-Flächen am Anfang, dann `fahrbahn`). **G1:** keine Linie endet am Gabelknoten – Leit- und Mittellinien der Straße und der Äste
+  laufen bis zum Knoten, und die Mittellinie der Straße setzt sich zwischen den Ästen fort (auf der Mitte der Innenkanten), bis die
+  dunkle Trennung beginnt (bleiben die Äste dicht beieinander, über die ganze Gabelung). **G2:** Art der Linie = die der Straße: bis 3
+  Fahrstreifen eine Leitlinie (`mitte`), ab 4 Z 295 als Doppellinie (`mitte-voll`, Linienmitten ±0,12 m); ohne Fahrstreifenangabe keine
+  Linie. **G3:** die dunkle Trennung (Nase) beginnt an der ersten OSM-Insel (`inseln`) auf der Mitte zwischen den Ästen (bis 60 m); bis dahin
+  ist die Fläche Fahrbahn und die Mittellinie läuft. Ohne Insel beginnt sie dort, wo die Innenkanten 2 m auseinanderliegen. Zähler `z_gabel_*`
+  nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar),
+  `z_gabel_ohne_trennung` und `z_gabel_insel_bestimmt_die_trennung`.
+- Prüfung je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere, keine
+  Mittellinie zwischen den Ästen in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der
+  Fläche zwischen den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Mittellinie oder mit
+  Knick, kein Strichstummel abseits des Knotens). Es gibt keine Ausweichform: Eine Gabel, die eine Regel nicht besteht, bleibt wie sie ist
+  und wird gemeldet: `z_m_gabel_geprueft`, `z_m_gabel_pruef_durchgefallen`, `z_m_gabel_pruef_<regel>` und `z_m_gabel_pruef_funde`
+  („Knoten:Regel:Breitengrad:Längengrad“, kommagetrennt). Den D0-Trichter und die „ruhige“ Form gibt es nicht mehr. Fahrbahnstücke gleicher Breite und Klasse an einem Wegwechsel
   (kein Abzweig, Knick höchstens 25°) sind eine Linie (`z_m_fahrbahn_verbunden`): keine Stufe in der Außenkante. Der Rand auf Brücken
   bleibt und trägt `bruecke`=1 (der Straßenraum zeichnet dort kein Band).
 

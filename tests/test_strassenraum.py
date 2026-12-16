@@ -830,20 +830,43 @@ class GabelungNase(unittest.TestCase):
         aus, z = sr.markierungen_bauen(r, {2})
         self.assertEqual(z["gabeln"], 0)
         self.assertTrue(all(abs(y) < 0.01 for l in self.linien(aus, "mitte-voll") for _x, y in l))          # nur die eine durchgehende Mittellinie, keine Doppellinie
-        # ein kurzes Stück Doppellinie (hier 14 m bei einer Mindestlänge von 40 m) wirkt wie ein Zeichenfehler und entfällt (gezählt)
-        gabel = self.fork(a_ziel=(20, 10), b_ziel=(20, -10))
-        self.assertEqual(len(sr.gabel_profile(gabel)[("mitte", 2)][0]), 2)
-        alt = sr.GABEL_DOPPEL_MIN_LAENGE_M
-        sr.GABEL_DOPPEL_MIN_LAENGE_M = 40.0
-        try:
-            profil = sr.gabel_profile(gabel)
-        finally:
-            sr.GABEL_DOPPEL_MIN_LAENGE_M = alt
-        self.assertEqual(profil[("mitte", 2)][0], [])
-        self.assertEqual(profil[("stat", 0)]["doppellinie_unter_12_m_entfallen"], 1)
-        # bleiben die Äste bis zu ihrem Ende dicht beieinander (keine dunkle Trennung), gibt es keine Doppellinie
+        # G1: bleiben die Äste bis zu ihrem Ende dicht beieinander (keine dunkle Trennung), läuft die Mittellinie über die ganze Gabelung
         dicht = self.fork(a_ziel=(10, 5), b_ziel=(10, -5))
-        self.assertEqual(sr.gabel_profile(dicht)[("mitte", 2)][0], [])
+        mitte_dicht = sr.gabel_profile(dicht)[("mitte", 2)][0]
+        self.assertTrue(mitte_dicht and max(meter(p)[0] for l in mitte_dicht for p in l) > 8.0)
+
+    def test_g2_art_der_mittellinie_ist_die_der_strasse(self):
+        # 4 Fahrstreifen: Z 295 als Doppellinie (kind mitte-voll); 2 Fahrstreifen: eine Leitlinie (kind mitte); ohne Fahrstreifenangabe keine Linie
+        profil = sr.gabel_profile(self.fork())
+        linien, art = profil[("mitte", 2)]
+        self.assertEqual((len(linien), art), (2, "mitte-voll"))
+        ys = sorted(meter(l[0])[1] for l in linien)
+        self.assertAlmostEqual(ys[1] - ys[0], 2 * sr.GABEL_DOPPEL_M, delta=0.02)
+        alt_t = self.T
+        try:
+            self.T = {"highway": "primary", "lanes": "2"}
+            linien, art = sr.gabel_profile(self.fork())[("mitte", 2)]
+            self.assertEqual((len(linien), art), (1, "mitte"))
+            self.T = {"highway": "residential"}                    # keine Angabe, keine Schätzung: keine Linie, auch zwischen den Ästen
+            self.A = {"highway": "residential", "oneway": "yes"}
+            self.assertEqual(sr.gabel_profile(self.fork())[("mitte", 2)][0], [])
+        finally:
+            self.T = alt_t
+            del self.A
+
+    def test_g3_nase_beginnt_an_der_insel_aus_osm(self):
+        ohne = sr.gabel_profile(self.fork())
+        ende_ohne = max(meter(p)[0] for l in ohne[("mitte", 2)][0] for p in l)
+        r = self.fork()
+        r["inseln"] = [[ort(x, y) for x, y in ((52, -1.5), (58, -1.5), (58, 1.5), (52, 1.5))]]        # Insel zwischen den Ästen, 52 m hinter dem Knoten (die Innenkanten lösen sich bei 42 m)
+        mit = sr.gabel_profile(r)
+        ende_mit = max(meter(p)[0] for l in mit[("mitte", 2)][0] for p in l)
+        self.assertGreater(ende_mit, ende_ohne + 5.0)               # die Mittellinie läuft bis an die Insel
+        self.assertAlmostEqual(ende_mit, 52.0, delta=2.0)
+        self.assertEqual(mit[("stat", 0)]["insel_bestimmt_die_trennung"], 1)
+        # die Fläche zwischen den Ästen bleibt bis zur Insel Fahrbahn (die Füllung reicht weiter als ohne Insel)
+        reicht = lambda info: max(meter(p)[0] for ring in info[("fuell", 2)] for p in ring)
+        self.assertGreater(reicht(mit), reicht(ohne) + 5.0)
 
     def test_echte_kreuzungen_bleiben_wie_sie_waren(self):
         r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
@@ -1580,34 +1603,30 @@ class GabelPruefung(unittest.TestCase):
         aus = [self.band(b=14.0), ("leit", self.ll([(0, -3), (8, 3)]), None)]
         self.assertEqual(self.pruefen(aus, doppel=(), keil=((0, -1), (1, -1), (1, 1), (0, 1))), {1: "schraeg"})
 
-    def test_rueckfall_auf_die_ruhige_form_zaehlt_und_laesst_linien_vor_dem_knoten_enden(self):
+    def test_durchgefallene_gabel_wird_gezaehlt_und_gemeldet_ohne_ausweichform(self):
         fork = GabelungNase("test_keine_kreuzungsflaeche_und_kein_trichter").fork()
-        aus_gabel, z = sr.markierungen_bauen(fork, {2})
-        self.assertEqual((z["gabeln"], z.get("gabel_rueckfall", 0)), (1, 0))
+        aus_gabel, z = sr.markierungen_bauen(fork, {2}, pruefen=True)
+        self.assertEqual((z["gabeln"], z["gabel_geprueft"], z["gabel_pruef_durchgefallen"], z["gabel_pruef_funde"]), (1, 1, 0, ""))
         alt = sr.gabel_pruefen
         sr.gabel_pruefen = lambda *a: {2: "kreuzung"}
         try:
             aus, z = sr.markierungen_bauen(fork, {2}, pruefen=True)
         finally:
             sr.gabel_pruefen = alt
-        self.assertEqual((z["gabeln"], z["gabel_rueckfall"], z["gabel_rueckfall_kreuzung"], z["gabel_rueckfall_knoten"]), (1, 1, 1, "2"))
-        self.assertEqual((z["gabel_ruhig_scheitert"], z["gabel_ruhig_scheitert_kreuzung"]), (1, 1))        # das (hier erzwungene) Scheitern wird gezählt
-        self.assertEqual([l for l in aus if l[0] == "mitte-voll" and any(abs(meter(p)[1]) < 1 and meter(p)[0] > -5 for p in l[1])], [])   # keine Doppellinie zwischen den Ästen
-        grosse = [k for k, p, _e in aus if k == "platz" and len(p) > 25]
-        self.assertEqual(len(grosse), 4)                                   # die Fläche bleibt die der neuen Form (keine Scheibe, kein Trichter)
-        for kind in ("leit", "mitte-voll"):
-            for l in [l for k, l, _e in aus if k == kind]:
-                xs = [meter(p)[0] for p in l]
-                if max(xs) <= 0.5:                                         # Linie der Straße: endet mindestens 10 m vor dem Knoten
-                    self.assertLessEqual(max(xs), -10.0 + 0.5, kind)
-                else:                                                      # Linie eines Asts: beginnt erst an der Nase
-                    self.assertGreaterEqual(min(xs), 5.0, kind)
-        # die Striche der Straße enden auf einem ganzen Strich (3 m Strich, 6 m Lücke), kein Stummel
-        for l in [l for k, l, _e in aus if k == "leit"]:
-            xs = [meter(p)[0] for p in l]
-            if max(xs) <= 0.5:
-                rest = (max(xs) - min(xs)) % 9.0
-                self.assertTrue(rest >= 1.5 or max(xs) - min(xs) < 1.5 or abs(rest) < 1e-6, rest)
+        self.assertEqual((z["gabel_pruef_durchgefallen"], z["gabel_pruef_kreuzung"]), (1, 1))
+        self.assertRegex(z["gabel_pruef_funde"], r"^2:kreuzung:\d+\.\d{6}:\d+\.\d{6}$")          # Knoten, Regel, Breitengrad, Längengrad
+        self.assertEqual(aus, aus_gabel)                                   # keine zweite Form: das Ergebnis ist dasselbe
+
+    def test_g1_keine_linie_endet_am_gabelknoten(self):
+        fork = GabelungNase("test_keine_kreuzungsflaeche_und_kein_trichter").fork()
+        aus, _z = sr.markierungen_bauen(fork, {2})
+        leit_strasse = [max(meter(p)[0] for p in l) for k, l, _e in aus if k == "leit" and max(meter(p)[0] for p in l) <= 0.5]
+        self.assertTrue(leit_strasse and max(leit_strasse) > -3.5)           # die Leitlinie der Straße läuft bis zum Knoten
+        mitte_strasse = [max(meter(p)[0] for p in l) for k, l, _e in aus if k == "mitte-voll" and max(meter(p)[0] for p in l) <= 0.5]
+        self.assertTrue(mitte_strasse and max(mitte_strasse) > -3.5)         # ebenso die Mittellinie, danach setzt die Linie zwischen den Ästen sie fort
+        for kind in ("leit", "mitte-voll"):                                  # und auf den Ästen beginnen die Linien am Knoten, nicht erst an der Nase
+            ast = [min(meter(p)[0] for p in l) for k, l, _e in aus if k == kind and min(meter(p)[0] for p in l) > -1.0]
+            self.assertTrue(ast and min(ast) < 4.0, kind)
 
     def test_absatz_zwischen_mittellinie_und_doppellinie_faellt_durch(self):
         doppel = ("mitte-voll", self.ll([(0, 1.5), (14, 1.5)]), None)
@@ -1623,14 +1642,6 @@ class GabelPruefung(unittest.TestCase):
         aus = [self.band((-10, 0), (5, 0), 8.0), self.band((5, 0), (30, 0), 10.0), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None),
                ("platz", self.ll([(-5, -5), (5, -5), (5, 5), (-5, 5)]), None)]
         self.assertNotEqual(self.pruefen(aus).get(1), "stufe")
-
-    def test_stufe_1_leitlinien_der_strasse_enden_vor_dem_knoten_die_mittellinie_nicht(self):
-        fork = GabelungNase("test_keine_kreuzungsflaeche_und_kein_trichter").fork()
-        aus, z = sr.markierungen_bauen(fork, {2})
-        leit_strasse = [max(meter(p)[0] for p in l) for k, l, _e in aus if k == "leit" and max(meter(p)[0] for p in l) <= 0.5]
-        self.assertTrue(leit_strasse and max(leit_strasse) <= -9.5)
-        mitte_strasse = [max(meter(p)[0] for p in l) for k, l, _e in aus if k == "mitte-voll" and max(meter(p)[0] for p in l) <= 0.5]
-        self.assertTrue(mitte_strasse and max(mitte_strasse) > -3.5)         # sie läuft bis an die Doppellinie
 
     def test_doppellinie_vor_uebergang_und_strichstummel_fallen_durch(self):
         aus = [self.band(), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None), ("leit", self.ll([(-10, 2), (30, 2)]), None)]
