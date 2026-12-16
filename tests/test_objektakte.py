@@ -500,8 +500,10 @@ class GanzerLauf(unittest.TestCase):
         import inspect
         self.assertTrue(inspect.signature(oa.bauen).parameters["schlank"].default)
         voll, duenn, info = self.bauen_beide()
-        self.assertEqual(sqlite3.connect(voll).execute("SELECT wert FROM info WHERE schluessel = 'variante'").fetchone(), ("voll",))
-        self.assertEqual(sqlite3.connect(duenn).execute("SELECT wert FROM info WHERE schluessel = 'variante'").fetchone(), ("schlank",))
+        for pfad, erwartet in ((voll, "voll"), (duenn, "schlank")):
+            db = sqlite3.connect(pfad)
+            self.assertEqual(db.execute("SELECT wert FROM info WHERE schluessel = 'variante'").fetchone(), (erwartet,))
+            db.close()
 
     def test_lage_teilen(self):
         self.assertEqual(schlank._teilen("Straße des 17. Juni 114"), ("Straße des 17. Juni", "114"))
