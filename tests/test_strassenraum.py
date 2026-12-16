@@ -1677,3 +1677,101 @@ class FahrbahnVerbinden(unittest.TestCase):
         self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], ([(20, 0), (40, 0)], breit)))[1], 0)
         self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], [(20, 0), (40, 0)], [(20, 0), (20, 30)]))[1], 0)       # dritter Weg am Knoten
         self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], [(20, 0), (30, 20)]))[1], 0)                              # Knick über 25 Grad
+
+class MarkierungsRegeln(unittest.TestCase):
+    """G4, G6, G7, G8 (Luftbildabgleich Berlin, docs/recherche/MARKIERUNG-REGELN.md im Navoq-Repo)."""
+
+    def strasse(self, tags, laenge=200):
+        return roh(strassen=[weg(tags, [(1, -laenge / 2, 0), (2, 0, 0), (3, laenge / 2, 0)])])
+
+    def kinds(self, r, kind):
+        aus, z = sr.markierungen_bauen(r, set())
+        return [[meter(p) for p in pts] for k, pts, _e in aus if k == kind], z
+
+    def test_g4_sperrflaeche_hat_rand_schraegstriche_und_keine_mittellinie_darauf(self):
+        r = self.strasse({"highway": "secondary", "lanes": "2"})
+        r["sperrflaechen"] = [[ort(x, y) for x, y in ((40, -2), (62, -2), (62, 2), (40, 2))]]
+        aus, z = sr.markierungen_bauen(r, set())
+        flaechen = [[meter(p) for p in pts] for k, pts, _e in aus if k == "sperr"]
+        striche = [[meter(p) for p in pts] for k, pts, _e in aus if k == "sperr-strich"]
+        self.assertEqual((len(flaechen), z["sperrflaechen"]), (1, 1))
+        self.assertGreaterEqual(len(striche), 4)                                  # mindestens 4 Schrägstriche
+        for a, b in striche:
+            self.assertAlmostEqual(abs(b[1] - a[1]), abs(b[0] - a[0]), delta=0.05)   # 45° zur Fahrbahnachse
+            for x, y in (a, b):
+                self.assertTrue(39.9 <= x <= 62.1 and -2.1 <= y <= 2.1)             # innerhalb der Fläche
+        for l in self.kinds(r, "mitte")[0]:                                          # die Mittellinie endet an der Sperrfläche
+            self.assertFalse(any(40.5 < x < 61.5 for x, _y in l))
+
+    def test_g4_sperrflaeche_ohne_fahrbahn_in_der_naehe_bekommt_nur_den_rand(self):
+        r = roh()
+        r["sperrflaechen"] = [[ort(x, y) for x, y in ((0, 0), (8, 0), (8, 4), (0, 4))]]
+        aus, z = sr.markierungen_bauen(r, set())
+        self.assertEqual((z["sperrflaechen"], z["sperrflaechen_ohne_fahrbahn"], [k for k, _p, _e in aus].count("sperr-strich")), (1, 1, 0))
+
+    def test_g6_lane_markings_no_unterdrueckt_nur_leit_und_mittellinien(self):
+        mit = self.kinds(self.strasse({"highway": "primary", "lanes": "4"}), "mitte-voll")[0]
+        self.assertTrue(mit)
+        r = self.strasse({"highway": "primary", "lanes": "4", "lane_markings": "no"})
+        for kind in ("mitte-voll", "mitte", "leit"):
+            self.assertEqual(self.kinds(r, kind)[0], [], kind)
+        self.assertEqual(self.kinds(r, "fahrbahn")[1]["linien_ohne_markierung"], 1)
+        self.assertTrue(self.kinds(r, "fahrbahn")[0])                                # das Band bleibt
+        # lane_markings=yes ohne lanes: zwei Fahrstreifen mit Mittellinie, auch auf einer Wohnstraße
+        self.assertTrue(self.kinds(self.strasse({"highway": "residential", "lane_markings": "yes"}), "mitte")[0])
+
+    def test_g7_keine_geschaetzte_mittellinie_auf_schmaler_strasse_ohne_angaben(self):
+        self.assertTrue(self.kinds(self.strasse({"highway": "secondary"}), "mitte")[0])                         # wie bisher: Landesstraße = 2 Fahrstreifen
+        self.assertTrue(self.kinds(self.strasse({"highway": "secondary", "width": "8"}), "mitte")[0])
+        self.assertEqual(self.kinds(self.strasse({"highway": "secondary", "width": "6"}), "mitte")[0], [])       # schmal: neutral
+        self.assertTrue(self.kinds(self.strasse({"highway": "secondary", "width": "6", "lane_markings": "yes"}), "mitte")[0])   # Angabe schlägt die Schätzung
+        self.assertEqual(self.kinds(self.strasse({"highway": "secondary", "lane_markings": "no"}), "mitte")[0], [])
+
+    def test_g8_gleis_in_der_fahrbahnmitte_keine_mittellinie(self):
+        r = self.strasse({"highway": "secondary", "lanes": "2"})
+        r["gleise"] = [[ort(-100, 0.5), ort(100, 0.5)]]
+        aus, z = sr.markierungen_bauen(r, set())
+        self.assertEqual([k for k, _p, _e in aus if k == "mitte"], [])
+        self.assertEqual(z["mitte_im_gleis"], 1)
+        r["gleise"] = [[ort(-100, 12), ort(100, 12)]]                                  # Gleis daneben: Mittellinie bleibt
+        self.assertTrue([k for k, _p, _e in sr.markierungen_bauen(r, set())[0] if k == "mitte"])
+
+    def einmuendung(self, haupt, neben_y=40, ampel=False):
+        knoten = {2: (0, 0, AMPEL)} if ampel else None
+        return roh(strassen=[weg(haupt, [(1, -100, 0), (2, 0, 0), (3, 100, 0)]), weg({"highway": "residential"}, [(4, 0, neben_y), (2, 0, 0)])],
+                   knoten=knoten)
+
+    def deckt(self, linien, x0=-3.0, x1=3.0):
+        return [l for l in linien if min(x for x, _y in l) < x0 and max(x for x, _y in l) > x1]
+
+    def test_g9_mittellinie_laeuft_durch_die_einmuendung_einer_nebenstrasse(self):
+        haupt = {"highway": "secondary", "lanes": "2"}
+        aus, z = sr.markierungen_bauen(self.einmuendung(haupt), {2})
+        mitte = [[meter(p) for p in pts] for k, pts, _e in aus if k == "mitte"]
+        self.assertTrue(self.deckt(mitte))                                         # eine Linie über den Knoten (x = 0) hinweg
+        # mit Ampel am Knoten bleibt die Lücke (Haltelinie, Querung)
+        aus2, _z = sr.markierungen_bauen(self.einmuendung(haupt, ampel=True), {2})
+        self.assertFalse(self.deckt([[meter(p) for p in pts] for k, pts, _e in aus2 if k == "mitte"]))
+
+    def test_g9_z295_wird_in_der_einmuendung_zur_leitlinie(self):
+        aus, _z = sr.markierungen_bauen(self.einmuendung({"highway": "primary", "lanes": "4"}), {2})
+        voll = [[meter(p) for p in pts] for k, pts, _e in aus if k == "mitte-voll"]
+        leit = [[meter(p) for p in pts] for k, pts, _e in aus if k == "mitte"]
+        self.assertFalse(self.deckt(voll, -2.0, 2.0))                              # Z 295 durchbrochen …
+        breite = sr.band_m({"highway": "residential"})
+        for l in leit:
+            if min(x for x, _y in l) < 0 < max(x for x, _y in l):
+                self.assertAlmostEqual(min(x for x, _y in l), -(breite / 2 + sr.EINMUENDUNG_RAND_M), delta=0.6)      # … durch eine Leitlinie über Breite + 3 m je Seite
+                break
+        else:
+            self.fail("keine Leitlinie über die Einmündung")
+
+    def test_g10_radstreifen_breitstrich_unterbrochen_ueber_die_einmuendung_auf_der_seite_der_nebenstrasse(self):
+        haupt = {"highway": "secondary", "lanes": "2", "cycleway:right": "lane"}
+        # Nebenstraße von Süden = rechts der Fahrtrichtung (Osten)
+        aus, z = sr.markierungen_bauen(self.einmuendung(haupt, neben_y=-40), {2})
+        unterbr = [[meter(p) for p in pts] for k, pts, e in aus if k == "rad" and e == sr.UNTERBR]
+        self.assertTrue(self.deckt(unterbr))
+        self.assertGreaterEqual(z["rad_unterbrochen_einmuendung"], 1)
+        aus2, _z = sr.markierungen_bauen(self.einmuendung(haupt, neben_y=40), {2})      # von Norden: nicht auf der Seite des Radstreifens
+        self.assertEqual([k for k, _p, e in aus2 if k == "rad" and e == sr.UNTERBR], [])

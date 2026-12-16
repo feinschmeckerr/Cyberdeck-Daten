@@ -109,6 +109,16 @@ Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken
   ist die Fläche Fahrbahn und die Mittellinie läuft. Ohne Insel beginnt sie dort, wo die Innenkanten 2 m auseinanderliegen. Zähler `z_gabel_*`
   nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar),
   `z_gabel_ohne_trennung` und `z_gabel_insel_bestimmt_die_trennung`.
+- Weitere Markierungsregeln nach `docs/recherche/MARKIERUNG-REGELN.md` (Navoq-Repo; Luftbildabgleich Berlin): **G4** Sperrflächen
+  (`area:highway=prohibited`, Z 298): `markierungen` `kind` `sperr` (Fläche, Rand) und `sperr-strich` (Schrägstriche, 45° zur Fahrbahnachse,
+  Abstand 1 m, mindestens 4); Leit-, Halte- und Pfeilmarkierungen laufen nicht darüber, die Mittellinie endet an ihr; Zähler `z_m_sperrflaechen`,
+  `z_m_sperr_striche`. Ältere Apps kennen `sperr` nicht und zeichnen nichts. **G6** `lane_markings=no`: keine Leit- und Mittellinien (Zähler
+  `z_m_linien_ohne_markierung`), `lane_markings=yes` ohne `lanes`: zwei Fahrstreifen. **G7** ohne `lanes` und `lane_markings` und mit `width` unter
+  7 m keine geschätzte Mittellinie. **G8** liegt `railway=tram` auf mindestens der Hälfte der Achse (höchstens 1,5 m daneben), gibt es keine
+  Mittellinie (`z_m_mitte_im_gleis`). **G9** Einmündung einer Nebenstraße (drei Arme, zwei gegenläufig; ohne Ampel, Übergang, Stoppschild,
+  Haltelinie): die Mittellinie läuft durch, Z 295 (`mitte-voll`) wird über Breite der Nebenstraße plus 3 m je Seite zur Leitlinie (`mitte`).
+  **G10** Radfahrstreifen: über die Einmündung auf der Seite des Radstreifens läuft der Breitstrich als `rad` mit `unterbr`=1 weiter (0,5 m Strich,
+  0,5 m Lücke strichelt der Stil; `z_m_rad_unterbrochen_einmuendung`).
 - Prüfung je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere, keine
   Mittellinie zwischen den Ästen in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der
   Fläche zwischen den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Mittellinie oder mit

@@ -153,7 +153,7 @@ def flaeche_qm(ring):
 _WEG_SCHLUESSEL = ("highway", "lanes", "lanes:forward", "lanes:backward", "oneway", "junction", "turn:lanes",
                    "turn:lanes:forward", "turn:lanes:backward", "cycleway", "cycleway:left", "cycleway:right",
                    "cycleway:both", "cycleway:left:lane", "cycleway:right:lane", "cycleway:both:lane", "cycleway:lane", "width", "tunnel", "bridge", "covered", "area", "footway", "crossing",
-                   "crossing:markings", "crossing:signals", "crossing_ref", "placement", "placement:forward", "placement:backward")
+                   "crossing:markings", "crossing:signals", "crossing_ref", "placement", "placement:forward", "placement:backward", "lane_markings")
 _KNOTEN_SCHLUESSEL = ("highway", "crossing", "crossing:markings", "crossing:signals", "crossing_ref", "traffic_signals:direction",
                       "direction")
 
@@ -165,10 +165,12 @@ def sammeln(pfad):
     zufahrten  dasselbe für highway=service, nur wenn ein Übergangspunkt darauf liegt
     querungen  dasselbe für Wege footway=crossing
     inseln     [[(lon, lat) …]] Ringe
+    sperrflaechen [[(lon, lat) …]] Ringe der Sperrflächen (area:highway=prohibited, Z 298; G4)
+    gleise     [[(lon, lat) …]] Linien railway=tram (G8: auf Gleisen in der Fahrbahnmitte keine Mittellinie)
     Wege stehen in der Datei nach den Punkten, darum reicht ein Durchgang."""
     import osmium
 
-    roh = {"knoten": {}, "strassen": [], "zufahrten": [], "querungen": [], "inseln": [], "inseln_zu_gross": 0}
+    roh = {"knoten": {}, "strassen": [], "zufahrten": [], "querungen": [], "inseln": [], "inseln_zu_gross": 0, "sperrflaechen": [], "gleise": []}
     knoten = roh["knoten"]
 
     def auswahl(tags, schluessel):
@@ -187,6 +189,18 @@ def sammeln(pfad):
         def way(self, w):
             t = w.tags
             hw = t.get("highway")
+            if t.get("railway") == "tram":
+                if not unterirdisch(t):
+                    linie_ = [(p.lon, p.lat) for p in w.nodes if p.location.valid()]
+                    if len(linie_) >= 2:
+                        roh["gleise"].append(linie_)
+                return
+            if t.get("area:highway") == "prohibited":
+                if w.is_closed() and len(w.nodes) >= 4:
+                    ring = [(p.lon, p.lat) for p in w.nodes if p.location.valid()][:-1]
+                    if len(ring) >= 3 and flaeche_qm(ring) <= INSEL_MAX_QM:
+                        roh["sperrflaechen"].append(ring)
+                return
             if t.get("footway") == "crossing":
                 if unterirdisch(t):
                     return
@@ -220,7 +234,7 @@ def sammeln(pfad):
                         (merk, [r for r, _ in lage], [o for _, o in lage]))
 
     Leser().apply_file(str(pfad), locations=True, filters=[osmium.filter.KeyFilter(
-        "highway", "footway", "area:highway", "traffic_calming")])
+        "highway", "footway", "area:highway", "traffic_calming", "railway")])
     return roh
 
 
@@ -635,6 +649,7 @@ def lesen(pfad, roh=None):
 # enden an der Haltelinie und laufen nicht über Furten, Zebrastreifen und Kreuzungsflächen; Pfeile stehen vor der
 # Haltelinie; wo sich zwei Fahrbahnen überdecken (Gabelung, Einmündung), gibt es keine Linien.
 SPUR_M = 3.25
+SCHMAL_M = 7.0                 # G7: schmaler als das ohne lanes/lane_markings: keine geschätzte Mittellinie (Quelle: Luftbildabgleich, MARKIERUNG-REGELN.md; Annahme der Grenze)
 MARKIERT = {"primary", "secondary", "tertiary", "trunk", "motorway", "primary_link", "secondary_link", "tertiary_link",
             "trunk_link", "motorway_link"}
 HALT_VOR_M = 3.5            # Mitte der Haltelinie vor der Mitte der Furt: halbe Furt 2 m, Abstand ≥ 1 m, halbe Linie
@@ -688,6 +703,19 @@ def widerspruch_turn(tags):
     return gruende
 
 
+def _schmal(tags):
+    """G7: Angabe width unter SCHMAL_M (m); ohne lesbare Angabe nicht schmal."""
+    try:
+        return float(str(tags.get("width")).replace(",", ".").split()[0]) < SCHMAL_M
+    except (ValueError, IndexError):
+        return False
+
+
+def linien_erlaubt(tags):
+    """G6: lane_markings=no heißt, es gibt keine Leit- und Mittellinien (Pfeile, Halte- und Radlinien bleiben)."""
+    return tags.get("lane_markings") != "no"
+
+
 def spuren(tags, mit_turn=True):
     """→ (vorwärts, rückwärts) oder None (keine Markierung); mit_turn=False: wie vor F292, ohne die Zahlen aus turn:lanes. Steht turn:lanes für eine Richtung mit mehr Einträgen, als lanes (bzw.
     lanes:forward/backward) angibt oder fehlt die Zahl ganz, gilt die Zahl der Einträge (F292, 15.12.2026): turn:lanes beschreibt
@@ -707,7 +735,11 @@ def spuren(tags, mit_turn=True):
     if n is None:
         # Nur schätzen, wo es sicher ist: Bundes- und Landesstraßen (primary/secondary/trunk) haben in Deutschland
         # zwei Fahrstreifen mit Leitlinie. Kreisstraßen (tertiary) sind oft schmal und unmarkiert – dort nur mit Angabe.
-        if hw in ("primary", "secondary", "trunk") and not eins:
+        # G7 (Luftbild Berlin, MARKIERUNG-REGELN.md): ohne lanes und lane_markings und mit einer Breite unter 7 m (Angabe width) keine Schätzung –
+        # eine so schmale Straße hat keine Mittellinie. G6: lane_markings=yes ohne lanes heißt zwei Fahrstreifen mit Mittellinie.
+        if tags.get("lane_markings") == "yes" and not eins:
+            n = 2
+        elif hw in ("primary", "secondary", "trunk") and not eins and tags.get("lane_markings") is None and not _schmal(tags):
             n = 2
         else:
             return None
@@ -1132,6 +1164,12 @@ GABEL_INSEL_ABST_M = 4.0     # eine Insel näher als das an dieser Achse (Querun
 GABEL_BAULICH_M = 2.0        # ab so viel Abstand der Innenkanten ist die Trennung baulich (dunkler Mittelstreifen); darunter Doppellinie auf Fahrbahn
 GABEL_RAD_MIN_M = 30.0       # Radfahrstreifen auf Gabelästen unter 30 m, deren Ende nur Wegwechsel ist, werden nicht gezeichnet
 GABEL_SPITZE_M = 10.0        # so lang läuft die Spitze des dunklen Mittelstreifens aus
+GLEIS_ACHSE_M = 1.5          # G8: ein Gleis höchstens so weit von der Achse liegt „in der Fahrbahnmitte“; ab 50 % der Strecke entfällt die Mittellinie
+SPERR_ABSTAND_M = 1.0        # G4: Abstand der Schrägstriche einer Sperrfläche [Wissen, nicht belegt; VLB-Regelplan RP 200 nennt Neigung 1:1 und mindestens 4 Striche]
+SPERR_STRICHE_MIN = 4        # G4: mindestens so viele Schrägstriche (VLB RP 200, sekundär)
+SPERR_STRICH_MIN_M = 0.8     # G4: kürzere Strichstücke am Rand entfallen
+EINMUENDUNG_RAND_M = 3.0     # G9: die Mittellinie läuft durch die Einmündung; über deren Breite plus so viel (je Seite) wird Z 295 zur Leitlinie (RMS-1: Leitlinie im Knotenbereich 3 m/3 m, DVR-Leitfaden 2014, Anhang A2)
+UNTERBR = ("unterbr",)       # Zusatz an rad: Breitstrich unterbrochen 0,5 m/0,5 m über eine Einmündung (G10, RMS-1 nach DVR-Leitfaden; der Stil strichelt)
 GABEL_STRICH_MIN_M = 1.5        # kürzere Strichstücke einer gestrichelten Linie am Knoten gelten als Fehler (Regel stummel)
 GABEL_INSEL_SUCHE_M = 60.0    # G3: eine Insel (OSM) zwischen den Ästen bis zu so weit vom Knoten bestimmt, wo die dunkle Trennung beginnt
 GABEL_FUELL_UEBER_M = 0.3    # die Füllung zwischen den Ästen reicht so weit in deren Band hinein (sonst zeigt sich an der Naht ein dunkler Strich)
@@ -1354,6 +1392,7 @@ def gabel_profile(roh):
         enden.setdefault(refs[0], []).append((i, True))
         enden.setdefault(refs[-1], []).append((i, False))
     aus, stat = {}, {}
+    gleise = _Gleise(roh.get("gleise", ()))
 
     def zaehle(grund):
         stat[grund] = stat.get(grund, 0) + 1
@@ -1386,7 +1425,8 @@ def gabel_profile(roh):
         del _GRUND[:]
         (lon0, lat0), mx_, my_ = zwei[0][6]
         # OSM-Inseln in der Nähe (lokale Meter) für G3: wo sie auf der Achse zwischen den Ästen beginnen, beginnt die dunkle Trennung
-        inseln_lok = [[((lo - lon0) * mx_, (la_ - lat0) * my_) for lo, la_ in ring] for ring in roh["inseln"]
+        # G1: auch eine Sperrfläche beendet die Mittellinie (Z 298 darf nicht befahren werden)
+        inseln_lok = [[((lo - lon0) * mx_, (la_ - lat0) * my_) for lo, la_ in ring] for ring in list(roh["inseln"]) + list(roh.get("sperrflaechen", ()))
                       if min(abs(ring[0][0] - lon0) * mx_, abs(ring[0][1] - lat0) * my_) < GABEL_INSEL_SUCHE_M + 40.0]
         erg = gabel_analyse((zwei[0][3], zwei[0][4]), (ein[0][3], ein[0][4]), (ein[1][3], ein[1][4]), inseln_lok)
         if erg is None:
@@ -1416,7 +1456,9 @@ def gabel_profile(roh):
                                       "s_ende": erg["s_ende"], "h0": erg["h0"], "knoten": knoten, "bt": zwei[0][4]}
         # G1/G2: Art der Mittellinie = die der Straße (spuren, wie in _markierungen_bauen): bis 3 Fahrstreifen eine Leitlinie (kind mitte), ab 4
         # (zwei je Richtung) Z 295 als Doppellinie (kind mitte-voll, Linienmitten ±GABEL_DOPPEL_M); ohne Fahrstreifen (keine Linien) keine
-        sp_ = spuren(zwei[0][2])
+        sp_ = spuren(zwei[0][2]) if linien_erlaubt(zwei[0][2]) else None
+        if sp_ is not None and gleise.anteil([(lon0 + x / mx_, lat0 + y / my_) for x, y in erg["achse"]]) >= 0.5:
+            sp_ = None                                              # G8: Gleis zwischen den Ästen – keine Mittellinie
         if sp_ is None or len(erg["mitte"]) < 2:
             lin_, art_ = [], "mitte"
         elif sum(sp_) >= 4:
@@ -1592,6 +1634,103 @@ class _Gitter:
 
     def bei(self, lon, lat):
         return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
+
+
+def _ohne(frei, fenster):
+    """Abschnitte [(von, bis)] ohne die Fenster."""
+    aus = list(frei)
+    for a, b, *_seite in fenster:
+        neu = []
+        for v, w in aus:
+            if w <= a or v >= b:
+                neu.append((v, w))
+                continue
+            if v < a:
+                neu.append((v, a))
+            if w > b:
+                neu.append((b, w))
+        aus = neu
+    return [(v, w) for v, w in aus if w - v >= 0.5]
+
+
+def _schnitt(frei, fenster):
+    """Abschnitte [(von, bis)] nur innerhalb der Fenster."""
+    return [(max(v, a), min(w, b)) for v, w in frei for a, b, *_seite in fenster if min(w, b) - max(v, a) >= 0.5]
+
+
+class _Gleise:
+    """G8: Straßenbahngleise (railway=tram) nach Zellen: „liegt dieser Punkt höchstens r m von einem Gleis?“"""
+    Z = 0.0005
+
+    def __init__(self, linien):
+        self.zellen = {}
+        for linie in linien:
+            for (x0, y0), (x1, y1) in zip(linie, linie[1:]):
+                for cx in range(int(math.floor(min(x0, x1) / self.Z)) - 1, int(math.floor(max(x0, x1) / self.Z)) + 2):
+                    for cy in range(int(math.floor(min(y0, y1) / self.Z)) - 1, int(math.floor(max(y0, y1) / self.Z)) + 2):
+                        self.zellen.setdefault((cx, cy), []).append((x0, y0, x1, y1))
+
+    def nah(self, lon, lat, r_m=None):
+        r_m = GLEIS_ACHSE_M if r_m is None else r_m
+        my, mx = meter_je_grad(lat)
+        for x0, y0, x1, y1 in self.zellen.get((int(math.floor(lon / self.Z)), int(math.floor(lat / self.Z))), ()):
+            ax, ay, bx, by = (x0 - lon) * mx, (y0 - lat) * my, (x1 - lon) * mx, (y1 - lat) * my
+            if _abstand_strecke((0.0, 0.0), (ax, ay), (bx, by)) <= r_m:
+                return True
+        return False
+
+    def anteil(self, punkte, schritt_m=4.0):
+        """Anteil der Punkte einer Linie [(lon, lat), …] (alle schritt_m Meter entlang), die auf einem Gleis liegen."""
+        if not self.zellen or len(punkte) < 2:
+            return 0.0
+        my, mx = meter_je_grad(punkte[0][1])
+        proben = []
+        for (x0, y0), (x1, y1) in zip(punkte, punkte[1:]):
+            laenge_ = math.hypot((x1 - x0) * mx, (y1 - y0) * my)
+            n_ = max(1, int(laenge_ / schritt_m))
+            proben += [(x0 + (x1 - x0) * i / n_, y0 + (y1 - y0) * i / n_) for i in range(n_)]
+        proben.append(punkte[-1])
+        return sum(1 for lo, la in proben if self.nah(lo, la)) / len(proben)
+
+
+def sperr_striche(ring, richtung, abstand=None):
+    """G4: Schrägstriche einer Sperrfläche (Z 298): Neigung 45° zur Achse `richtung` (Vektor ostwärts/nordwärts), Abstand `abstand` (m),
+    auf die Fläche beschnitten; Stücke unter 0,8 m entfallen. Mindestens SPERR_STRICHE_MIN Striche: eine schmale Fläche bekommt einen
+    engeren Abstand. → [[(lon, lat), …], …]"""
+    abstand = SPERR_ABSTAND_M if abstand is None else abstand
+    lon0, lat0 = ring[0]
+    my, mx = meter_je_grad(lat0)
+    lok = [((lo - lon0) * mx, (la - lat0) * my) for lo, la in ring]
+    n_ = math.hypot(*richtung) or 1.0
+    dx, dy = richtung[0] / n_, richtung[1] / n_
+    c45 = math.sqrt(0.5)
+    ux, uy = c45 * (dx - dy), c45 * (dx + dy)               # Strichrichtung: Achse um 45° gedreht
+    nx, ny = -uy, ux
+    q = [x * nx + y * ny for x, y in lok]
+    t = [x * ux + y * uy for x, y in lok]
+    breite = max(q) - min(q)
+    if breite < 0.5:
+        return []
+    abstand = max(0.4, min(abstand, breite / SPERR_STRICHE_MIN))
+    aus = []
+    c = min(q) + abstand / 2
+    while c < max(q):
+        lauf = None
+        tt = min(t)
+        while tt <= max(t) + 0.2:
+            px, py = c * nx + tt * ux, c * ny + tt * uy
+            if im_ring(px, py, lok):
+                lauf = [tt, tt] if lauf is None else [lauf[0], tt]
+            elif lauf is not None:
+                if lauf[1] - lauf[0] >= SPERR_STRICH_MIN_M:
+                    aus.append((lauf[0], lauf[1], c))
+                lauf = None
+            tt += 0.2
+        if lauf is not None and lauf[1] - lauf[0] >= SPERR_STRICH_MIN_M:
+            aus.append((lauf[0], lauf[1], c))
+        c += abstand
+    return [[(lon0 + (c_ * nx + t0 * ux) / mx, lat0 + (c_ * ny + t0 * uy) / my), (lon0 + (c_ * nx + t1 * ux) / mx, lat0 + (c_ * ny + t1 * uy) / my)]
+            for t0, t1, c_ in aus]
 
 
 # ---------- F275: Prüfung jeder Gabelung am fertigen Ergebnis (16.12.2026) ----------
@@ -2193,6 +2332,9 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
     for ring in roh["inseln"]:
         sperren.aufnehmen(ring)
         insel_sperre.aufnehmen(ring)
+    for ring in roh.get("sperrflaechen", ()):          # G4: auf einer Sperrfläche (Z 298) liegen keine Längslinie, keine Haltelinie und kein Pfeil
+        sperren.aufnehmen(ring)
+    gleise = _Gleise(roh.get("gleise", ()))
     for ref, nummern in an_knoten.items():
         if ref in gabel_knoten:
             continue                         # F275 neu: an einer Gabelung gibt es keine Kreuzungsfläche und keine Keile
@@ -2281,6 +2423,28 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         v = None if groesste is None else max(5.0, groesste / 2 + 2.5)
         vorlauf_merker[schluessel] = v
         return v
+
+    einmuendung_merker = {}
+
+    def einmuendung_durch(w, ref):
+        """G9: Breite der Nebenstraße, wenn an `ref` genau drei Arme zusammenstoßen, zwei davon (mindestens 150° auseinander) der Hauptstraße
+        gehören, zu der dieser Weg gehört, und dort keine Ampel, kein Übergang und kein Stoppschild liegt – sonst None. Dort läuft die Mittellinie
+        der Hauptstraße durch (VwV zu Z 295 Rn. 1: nur für erlaubtes Linksabbiegen wird sie zur Leitlinie unterbrochen)."""
+        schluessel = (w["nr"], ref)
+        if schluessel in einmuendung_merker:
+            return einmuendung_merker[schluessel]
+        erg = None
+        if ref not in quer_knoten and ref not in knoten:
+            alle = [(j, a) for j in an_knoten.get(ref, ()) for a in arme(wege[j], ref)]
+            if len(alle) == 3:
+                paare = [(i, k) for i in range(3) for k in range(i + 1, 3)
+                         if alle[i][1][0] * alle[k][1][0] + alle[i][1][1] * alle[k][1][1] <= -0.87]
+                if len(paare) == 1 and w["nr"] in (alle[paare[0][0]][0], alle[paare[0][1]][0]):
+                    neben = ({0, 1, 2} - set(paare[0])).pop()
+                    if alle[neben][0] != w["nr"]:
+                        erg = (wege[alle[neben][0]]["breite"], alle[neben][1])
+        einmuendung_merker[schluessel] = erg
+        return erg
 
     def jenseits(tabelle, e, nr):
         werte = [d for j, d in tabelle.get(e, ()) if j != nr]
@@ -2664,17 +2828,27 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
 
         frei_merker = {}
 
-        def frei_fuer(d):
+        fenster_merker = {}
+
+        def frei_fuer(d, durch=False):
+            """Freie Abschnitte der Linie im Abstand d. durch: die Mittellinie (G9) läuft durch Einmündungen ohne Ampel/Übergang/Stopp und ohne
+            Haltelinie in der Nähe; die Fenster (Breite der Einmündung + EINMUENDUNG_RAND_M je Seite) stehen in fenster_merker."""
             d = round(d, 2)
-            if d in frei_merker:
-                return frei_merker[d]
+            if (d, durch) in frei_merker:
+                return frei_merker[(d, durch)]
             if innen:
-                frei_merker[d] = []
+                frei_merker[(d, durch)] = []
                 return []
-            sperren = []
+            sperren, fenster = [], []
             for wo, r in pos_echt:
                 v = quer_vorlauf(w, r)
                 if v is not None:
+                    bn = einmuendung_durch(w, r) if durch else None
+                    if bn is not None and not any(abs(x[0] - wo) < 25.0 for x in halte):
+                        za_ = zufahrt_achse(xy, s, min(max(wo, 1.0), ende - 1.0), True)
+                        seite_ = 0 if za_ is None else (1 if bn[1][0] * za_[1][1] - bn[1][1] * za_[1][0] > 0 else -1)      # Seite der Nebenstraße (rechts = +1)
+                        fenster.append((wo - bn[0] / 2 - EINMUENDUNG_RAND_M, wo + bn[0] / 2 + EINMUENDUNG_RAND_M, seite_))
+                        continue
                     sperren.append((wo - v, wo + v))
             for wo, r in pos_quer:
                 h = HALT_VOR_M if r in ampel_querung else ZEBRA_FREI_M
@@ -2700,14 +2874,20 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                 # F275 neu: am Gabelknoten gehen Straße und Äste ohne Lücke ineinander über (keine Naht an den Bandstößen)
                 frei_ = [(0.0 if a_ < GABEL_NAHT_M and refs[0] in gabel_knoten else a_,
                           ende if b_ > ende - GABEL_NAHT_M and refs[-1] in gabel_knoten else b_) for a_, b_ in frei_]
-            frei_merker[d] = frei_
-            return frei_merker[d]
+            frei_merker[(d, durch)] = frei_
+            fenster_merker[(d, durch)] = fenster
+            return frei_
 
-        def linie(kind, d, gegen=False, extra=None, k=None, aussen=False, seite=None):
+        def linie(kind, d, gegen=False, extra=None, k=None, aussen=False, seite=None, durch=False, modus=None, fenster_seite=None):
             """Längslinie im seitlichen Abstand d über die freien Abschnitte. gegen: Die Linie läuft gegen die
             Wegrichtung – so beginnt die Strichelung zwischen Fahrstreifen der Vorwärtsrichtung an der Haltelinie mit
-            einem ganzen Strich, wie auf der Straße (sonst endete sie davor mit einer Lücke von bis zu 6 m)."""
-            for von_, bis_ in frei_fuer(d):
+            einem ganzen Strich, wie auf der Straße (sonst endete sie davor mit einer Lücke von bis zu 6 m).
+            durch: Mittellinie durch Einmündungen (G9); modus „ohne“ / „nur“: ohne bzw. nur innerhalb der Einmündungsfenster."""
+            frei = frei_fuer(d, durch)
+            if modus is not None:
+                fen = [f_ for f_ in fenster_merker[(round(d, 2), durch)] if fenster_seite is None or f_[2] == fenster_seite]
+                frei = _ohne(frei, fen) if modus == "ohne" else _schnitt(frei, fen)
+            for von_, bis_ in frei:
                 # lange Linien teilen, im Takt der Striche (die Strichelung läuft über die Teilung weiter)
                 grenzen = [von_]
                 if gegen:
@@ -2730,7 +2910,8 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                         versetzt = abs_versetzt(teil_, g0, d, aussen)
                     else:
                         versetzt = versetzen(teil_, d)
-                    for sicht in sichtbare(versetzt, bezug, nr):
+                    # der unterbrochene Breitstrich über einer Einmündung (G10) liegt bewusst im Band der Nebenstraße
+                    for sicht in ([versetzt] if extra == UNTERBR else sichtbare(versetzt, bezug, nr)):
                         aus.append((kind, global_(sicht[::-1] if gegen else sicht, bezug), extra))
                         name = kind.split("-")[0]
                         z[name] = z.get(name, 0) + 1
@@ -2756,10 +2937,23 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                         z["radstreifen"] += 1
 
         if sp:
+            ohne_linien = not linien_erlaubt(t)                 # G6: lane_markings=no – keine Leit- und Mittellinien (Pfeile, Halte- und Radlinien bleiben)
+            im_gleis = bool(rueck) and not ohne_linien and gleise.anteil(global_(xy, bezug)) >= 0.5   # G8: Straßenbahngleis in der Fahrbahnmitte
+            if ohne_linien:
+                z["linien_ohne_markierung"] = z.get("linien_ohne_markierung", 0) + 1
+            elif im_gleis:
+                z["mitte_im_gleis"] = z.get("mitte_im_gleis", 0) + 1
             for k in range(1, n):
+                if ohne_linien:
+                    break
                 d = auto_l + k * spur
                 if k == rueck:
-                    linie("mitte-voll" if n >= 4 else "mitte", d, k=k)
+                    if not im_gleis:
+                        if n >= 4:                         # Z 295 (Doppellinie), in der Einmündung eine Leitlinie (G9)
+                            linie("mitte-voll", d, k=k, durch=True, modus="ohne")
+                            linie("mitte", d, k=k, durch=True, modus="nur")
+                        else:
+                            linie("mitte", d, k=k, durch=True)
                 else:
                     linie("leit", d, gegen=k > rueck, k=k)
             # Pfeile: vorwärts vor dem Ende, rückwärts vor dem Anfang – vor der Haltelinie, sonst vor der Kreuzung
@@ -2875,6 +3069,11 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
             kante = auto_r if seite == "right" else auto_l
             zusatz = SCHUTZ if ex[seite] == "advisory" else None
             linie("rad", kante + vz * RAD_LINIE_M / 2, extra=zusatz, aussen=True, seite=vz)
+            # G10: über eine Einmündung auf der Seite des Radstreifens läuft der Breitstrich unterbrochen weiter (0,5 m / 0,5 m)
+            if zusatz is None:
+                vor_ = len(aus)
+                linie("rad", kante + vz * RAD_LINIE_M / 2, extra=UNTERBR, aussen=True, seite=vz, durch=True, modus="nur", fenster_seite=vz)
+                z["rad_unterbrochen_einmuendung"] = z.get("rad_unterbrochen_einmuendung", 0) + (len(aus) - vor_)
             streifen(kante + vz * RAD_M / 2, zusatz, seite=vz)
     # F275 neu: Keile am Knoten – zwischen dem Ende des Straßenbands und dem Anfang eines Astbands bleibt an einem Knick der Außenkante ein
     # Dreieck offen (Knoten, Ecke der Straße, Ecke des Asts); es wird gefüllt, wenn die beiden Ecken höchstens GABEL_KEIL_MAX_M auseinanderliegen
@@ -2899,6 +3098,30 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
             for ring_ in v:                          # Fahrbahn zwischen den Innenkanten (durchgehend, bis die bauliche Trennung beginnt)
                 aus.append(("platz", ring_, None))
                 z["gabel_fuellung"] = z.get("gabel_fuellung", 0) + 1
+    # G4: Sperrflächen (area:highway=prohibited) – Rand und Schrägstriche (Neigung 45° zur Fahrbahnachse, Abstand 1 m); ohne Fahrbahn in der
+    # Nähe nur der Rand
+    for ring in roh.get("sperrflaechen", ()):
+        lon_s, lat_s = sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring)
+        my_s, mx_s = meter_je_grad(lat_s)
+        nah_ = None
+        for w2, x0, y0, x1, y1 in gitter.bei(lon_s, lat_s):
+            ax, ay = (x0 - lon_s) * mx_s, (y0 - lat_s) * my_s
+            dx, dy = (x1 - x0) * mx_s, (y1 - y0) * my_s
+            l2 = dx * dx + dy * dy
+            if l2 < 1e-4:
+                continue
+            tt = max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+            d_ = math.hypot(ax + tt * dx, ay + tt * dy)
+            if nah_ is None or d_ < nah_[0]:
+                nah_ = (d_, (dx, dy))
+        aus.append(("sperr", ring, None))
+        z["sperrflaechen"] = z.get("sperrflaechen", 0) + 1
+        if nah_ is None or nah_[0] > 40.0:
+            z["sperrflaechen_ohne_fahrbahn"] = z.get("sperrflaechen_ohne_fahrbahn", 0) + 1
+            continue
+        for strich in sperr_striche(ring, nah_[1]):
+            aus.append(("sperr-strich", strich, None))
+            z["sperr_striche"] = z.get("sperr_striche", 0) + 1
     aus, z["fahrbahn_verbunden"] = fahrbahnen_verbinden(aus)
     fehler = gabel_pruefen(aus, gabel_info, orte, list(kreuzungen.values()), insel_sperre, furt_sperre) if pruefen and gabel_knoten else {}
     z["gabel_orte"] = {k: orte[k] for k in fehler if k in orte}
@@ -2992,7 +3215,7 @@ def glaetten(xy, fest, bogen_max=30.0):
     return aus, abbild
 
 
-FLAECHEN = {"platz", "radstreifen", "pfeil-flaeche"}      # Arten in der Ebene markierungen, die als Fläche (Polygon) kommen
+FLAECHEN = {"platz", "radstreifen", "pfeil-flaeche", "sperr"}      # Arten in der Ebene markierungen, die als Fläche (Polygon) kommen
 
 STRASSEN_ARTEN = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
                   "secondary_link", "tertiary", "tertiary_link", "unclassified", "residential", "living_street", "service",
@@ -3326,6 +3549,8 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
         tags = {"kind": kind}
         if extra == SCHUTZ:
             tags["schutz"] = 1
+        elif extra == UNTERBR:
+            tags["unterbr"] = 1
         elif extra == MIT_FLAECHE:
             tags["fl"] = 1
         elif extra is not None:
@@ -3395,7 +3620,7 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
     vektor = {"vector_layers": [
         {"id": "uebergaenge", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "syn": "Number"}},
         {"id": "inseln", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String"}},
-        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number", "schutz": "Number", "fl": "Number"}},
+        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number", "schutz": "Number", "fl": "Number", "unterbr": "Number"}},
         {"id": "strassen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1],
          "fields": {"kind": "String", "tunnel": "Boolean", "bridge": "Boolean", "service": "String", "bau": "Number"}}]}
     je_art = {a: sum(1 for k, _s, _p in linien if k == a) for a in RANG}
@@ -3403,7 +3628,7 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
             "bounds": f"{west:.5f},{sued:.5f},{ost:.5f},{nord:.5f}", "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
             "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "quelle": Path(quelle).name, "fassung": str(FASSUNG),
             "kennung": "uebergaenge: kind zebra|ampel|markiert|querung (querung = crossing=uncontrolled ohne Markierungsangabe auf Nebenstraßen, zurückhaltend), syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
-                       "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen); fl 1 = Strich-Pfeil, zu dem es eine Fläche (pfeil-flaeche) gibt",
+                       "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen); fl 1 = Strich-Pfeil, zu dem es eine Fläche (pfeil-flaeche) gibt; unterbr 1 = unterbrochener Breitstrich (rad) über eine Einmündung, 0,5 m/0,5 m (G10); sperr/sperr-strich = Sperrfläche und ihre Schrägstriche (G4)",
             "pfeilform": pfeilform, "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
             "markiert": str(je_art["markiert"]), "querung": str(je_art["querung"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
             "inseln": str(len(flaechen)), "kacheln": str(anzahl), "json": json.dumps(vektor), **{f"z_{k}": str(v) for k, v in zaehler.items()}}
