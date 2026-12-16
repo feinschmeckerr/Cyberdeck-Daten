@@ -73,7 +73,7 @@ CREATE TABLE kataster (
     teile_og INTEGER, teile_ug INTEGER, hochhausteil INTEGER, -- größter Wert / Hochhaus-Bauteil unter den ALKIS-Bauteilen
     sol_og INTEGER, sol_ug INTEGER, hochhaus INTEGER, denkmal INTEGER, denkmaltyp TEXT, sol_name TEXT, sol_funktion INTEGER,
     hoehe_m REAL, hoehe_geschosse TEXT, dachart TEXT, hoehe_stand TEXT,
-    anschriften INTEGER);                                       -- Zahl der Adressen (Tabelle adresse)
+    anschriften INTEGER) WITHOUT ROWID;                         -- Zahl der Adressen (Tabelle adresse); ohne rowid spart den zweiten Schlüssel
 CREATE TABLE kataster_teil (teil TEXT PRIMARY KEY, alkis TEXT, art INTEGER, art_name TEXT, og INTEGER, ug INTEGER,
     hoehe_m REAL, hoehe_geschosse TEXT, breite REAL, laenge REAL, flaeche_qm REAL);
 CREATE TABLE zuordnung (alkis TEXT, gid INTEGER, guete INTEGER, PRIMARY KEY (gid, alkis)) WITHOUT ROWID;
@@ -103,7 +103,6 @@ INDIZES = """
 CREATE INDEX kataster_gid ON kataster (gid);
 CREATE INDEX kataster_zelle ON kataster (zelle);
 CREATE INDEX kataster_teil_alkis ON kataster_teil (alkis);
-CREATE INDEX zuordnung_alkis ON zuordnung (alkis);
 CREATE INDEX adresse_alkis ON adresse (alkis);
 CREATE INDEX einrichtung_gid ON einrichtung (gid);
 CREATE INDEX einrichtung_zelle ON einrichtung (zelle);

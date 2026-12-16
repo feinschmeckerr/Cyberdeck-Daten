@@ -160,7 +160,7 @@ Bisher: `id, breite, laenge, art, name, ref, rollstuhl, tuer, zugang, zelle`. Ne
 Öffentliche Gebäude- und Umfelddaten für die Objektakte der App (`werkzeuge/objektakte.py`, in `daten-lauf.sh` für Berlin
 standardmäßig an, `--ohne-objektakte` bzw. `CYBERDECK_OBJEKTAKTE=0` schaltet ab). Andere Länder bekommen die Datei nicht
 (die Quellen gibt es nur für Berlin); ältere Apps übergehen sie. Lizenz und Namensnennung je Quelle: Tabelle `quellen`
-(Geoportal Berlin dl-de/zero-2.0; Zensus 2022 dl-de/by-2-0 mit Namensnennung; OSM ODbL), dazu die Quellenliste
+(Geoportal Berlin dl-de/zero-2.0; Zensus 2022 dl-de/by-2-0 mit Namensnennung; OSM ODbL). Größe Berlin (16.12.2026): 180 MB, gepackt (gz) 53 MB, Lauf ~5–10 min, 3,4 GB Arbeitsspeicher; `quellen.stand` ist der Abrufstag, dazu die Quellenliste
 `pakete.json` → `lizenz`. Beschreibung der Felder und ihrer Quelle: Tabelle `felder`. Stand je Quelle: `quellen.stand`.
 
 **Schlüssel zum Haus der App.** `gid` ist die Feature-ID aus gebaeude.mbtiles (OSM-Kennung × 4, + 1 bei Relation; Hauptgebäude
@@ -178,7 +178,7 @@ kataster(alkis PK, gid, guete, breite, laenge, zelle, flaeche_qm, funktion, name
          hoehe_m, hoehe_geschosse, dachart, hoehe_stand,   -- Gebäudehöhen 2022 (Laserscan)
          anschriften)
 kataster_teil(teil PK, alkis, art, art_name, og, ug, hoehe_m, hoehe_geschosse, breite, laenge, flaeche_qm)  -- Bauteile, die höher/tiefer sind
-zuordnung(alkis, gid, guete)  PK (gid, alkis)
+zuordnung(alkis, gid, guete)  PK (gid, alkis), WITHOUT ROWID; Suche nach gid (nicht nach alkis, dafür kataster.gid)
 adresse(alkis, strasse, hausnr, plz, ortsteil, qualitaet)     -- amtliche Hauskoordinaten im Umriss; bei Obdachlosenheimen keine
 denkmal(id PK, typ), denkmal_zu(alkis, denkmal)               -- Link: https://denkmaldatenbank.berlin.de/daobj.php?obj_dok_nr=<id>
 funktionen(gfk PK, name, gruppe), bauweisen(baw PK, name)

@@ -26,7 +26,7 @@
 #   Nur Berlin, standardmäßig an (W111, Paket O-Daten, 16.12.2026): objektakte.sqlite – öffentliche Gebäude- und Umfelddaten für die
 #                 Objektakte der App (ALKIS-Gebäude, Solarpotenzial, Gebäudehöhen, Denkmale, Adressen, Einrichtungen mit Plätzen,
 #                 Photovoltaik, Zensus-Gitter, Eingangsklassen, Feuerwehrbezug – werkzeuge/objektakte.py; Quellen: Geoportal Berlin
-#                 (WFS) und Zensus 2022, im Zwischenspeicher <ausgabe>/cache-objektakte; ~10 min, 40–60 MB). Aus mit
+#                 (WFS) und Zensus 2022, im Zwischenspeicher <ausgabe>/cache-objektakte; ~10 min Laufzeit, ~3,4 GB Arbeitsspeicher, 180 MB (gz ~53 MB)). Aus mit
 #                 --ohne-objektakte oder CYBERDECK_OBJEKTAKTE=0. Sind die Quellen nicht erreichbar, läuft der Lauf weiter (Warnung,
 #                 Paket ohne die Datei).
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
