@@ -1922,3 +1922,31 @@ class GabelMittellinieEndetAnDerKreuzung(unittest.TestCase):
         self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(8.0), {}), [])       # 2 m bis zur Fläche: kein Stummel
         self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(0.0), {}), [])       # beginnt in der Fläche
 
+
+
+class HaltelinieAmWegstoss(unittest.TestCase):
+    """F294-3 und F293-5: eine Haltelinie am Stoß zweier Wege derselben Fahrbahn bleibt ganz – auch am Knick und mit placement."""
+
+    EIN = {"highway": "secondary", "lanes": "4", "oneway": "yes"}
+
+    def halt(self, tags, knick):
+        r = roh(strassen=[weg(tags, [(1, -150, 0), (2, -20, 0), (3, 0, 0)]), weg(dict(tags), [(3, 0, 0), (4, 20, knick), (5, 150, 7.5 * knick)])],
+                knoten={3: (0, 0, {"highway": "traffic_signals"})})
+        aus, z = sr.markierungen_bauen(r, {3})
+        return [[meter(p) for p in pts] for k, pts, _e in aus if k == "halt"], z
+
+    def laenge(self, l):
+        return math.hypot(l[-1][0] - l[0][0], l[-1][1] - l[0][1])
+
+    def test_keil_am_knick_teilt_die_haltelinie_nicht(self):
+        halt, z = self.halt(self.EIN, 5.0)                        # 14° Knick am Stoß
+        self.assertEqual(z["faecher_am_knick"], 1)
+        self.assertEqual(len(halt), 1)                            # vorher: zwei Stücke mit Lücke im Keil
+        self.assertAlmostEqual(self.laenge(halt[0]), 13.0, delta=0.05)
+
+    def test_mit_placement_faellt_die_haltelinie_am_wegende_nicht_weg(self):
+        halt, _z = self.halt(dict(self.EIN, placement="middle_of:2"), 5.0)     # vorher: keine Haltelinie (lag rechnerisch im Folgeweg)
+        self.assertEqual(len(halt), 1)
+        self.assertAlmostEqual(self.laenge(halt[0]), 13.0, delta=0.05)
+        mx, my = (halt[0][0][0] + halt[0][-1][0]) / 2, (halt[0][0][1] + halt[0][-1][1]) / 2
+        self.assertAlmostEqual(math.hypot(mx, my), 1.625, delta=0.1)           # Mitte der Fahrbahn 1,625 m neben dem Weg

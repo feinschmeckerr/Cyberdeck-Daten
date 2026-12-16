@@ -2624,8 +2624,11 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
             if f:
                 my_, mx_ = meter_je_grad(ort_[1])
                 faecher_je_knoten[ref] = [([(ort_[0] + x / mx_, ort_[1] + y / my_) for x, y in ring], halb) for ring, halb in f]
-                for ring, _halb in faecher_je_knoten[ref]:
-                    sperren.aufnehmen(ring)
+                if len(arme_) > 2:                   # D1c (F294): der Keil an einem bloßen Knick (zwei Arme, dieselbe Fahrbahn läuft weiter)
+                    for ring, _halb in faecher_je_knoten[ref]:      # füllt nur die Fläche – Haltelinien und Längslinien laufen darüber
+                        sperren.aufnehmen(ring)
+                else:
+                    z["faecher_am_knick"] = z.get("faecher_am_knick", 0) + 1
     verbunden = [set() for _ in wege]
     for nummern in an_knoten.values():
         if len(nummern) > 1:
@@ -2885,7 +2888,10 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                     neigung = (furt_richtung[0] * u[0] + furt_richtung[1] * u[1]) / qr
                 g = global_(strich, bezug)
                 gm = global_([mitte, ((strich[0][0] + strich[1][0]) / 2, (strich[0][1] + strich[1][1]) / 2)], bezug)
-                if fremd(gm[1][0], gm[1][1], u, nr) or fremd(gm[0][0], gm[0][1], u, nr):
+                # D1c (F293): geprüft wird ein halber Meter vor der Linie (aus Sicht des ankommenden Verkehrs). Liegt sie genau am Wegende,
+                # entschied sonst die Rundung, ob sie schon im Band des fortsetzenden Wegs lag – mit placement fiel sie dann weg.
+                gp = global_([(q[0] - 0.5 * u[0], q[1] - 0.5 * u[1]) for q in (mitte, ((strich[0][0] + strich[1][0]) / 2, (strich[0][1] + strich[1][1]) / 2))], bezug)
+                if fremd(gp[1][0], gp[1][1], u, nr) or fremd(gp[0][0], gp[0][1], u, nr):
                     z["verdeckt"] += 1
                     continue
                 # F283: keine Haltelinie auf einer Furt, im Kreuzungsfächer oder auf einer Insel (dort bleibt, was daneben liegt)
