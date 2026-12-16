@@ -1822,6 +1822,68 @@ class MarkierungsRegeln(unittest.TestCase):
 
 # ---------- D1c (16.12.2026): Rückschritte aus dem Berlin-Lauf D1b ----------
 
+class PlacementUeberWeggrenzen(unittest.TestCase):
+    """M1/M2: kurze Wegstücke mit placement zwischen zwei anderen Wegen – das Band sprang in wenigen Metern um eine Fahrstreifenbreite hin und
+    zurück, weil die Verschiebung an jedem Wegende auf null auslief."""
+
+    A = {"highway": "secondary", "lanes": "2"}
+    B = {"highway": "secondary", "lanes": "4", "lanes:forward": "3", "lanes:backward": "1", "placement:forward": "left_of:1"}
+    C = {"highway": "secondary", "lanes": "5", "lanes:forward": "3", "lanes:backward": "2", "placement:forward": "left_of:1"}
+
+    def kette(self):
+        # 1+1 → 3+1 (8 m kurz) → 3+2: der OSM-Weg liegt überall auf der Mittellinie
+        return roh(strassen=[weg(self.A, [(1, -100, 0), (2, 0, 0)]), weg(self.B, [(2, 0, 0), (3, 8, 0)]), weg(self.C, [(3, 8, 0), (4, 100, 0)])])
+
+    def test_mittellinie_bleibt_auf_dem_weg_und_nichts_laeuft_quer(self):
+        aus, z = sr.markierungen_bauen(self.kette(), {2, 3})
+        self.assertEqual(z["placement"], 2)
+        mitten = [[meter(p) for p in pts] for k, pts, _e in aus if k in ("mitte", "mitte-voll")]
+        self.assertEqual(len(mitten), 3)
+        for l in mitten:
+            for _x, y in l:
+                self.assertAlmostEqual(y, 0.0, delta=0.02)                  # vorher: Zickzack bis 1,6 m neben dem Weg
+        for k, pts, _e in aus:
+            if k in ("leit", "mitte", "mitte-voll", "fahrbahn"):
+                q = [meter(p) for p in pts]
+                for (x0, y0), (x1, y1) in zip(q, q[1:]):
+                    self.assertLess(abs(y1 - y0), 0.02 + 0.05 * abs(x1 - x0), (k, q))     # alles läuft längs
+        # die Leitlinien der drei Vorwärts-Fahrstreifen schließen an der Stoßstelle bei x = 8 aneinander an
+        enden = sorted(round(y, 2) for k, pts, _e in aus if k == "leit" for x, y in [meter(pts[0]), meter(pts[-1])] if abs(x - 8.0) < 0.05)
+        self.assertEqual(enden, [-6.5, -6.5, -3.25, -3.25, 3.25])
+
+    def test_bandkanten_laufen_einzeln_auf_die_mitte_zwischen_beiden_wegen_aus(self):
+        aus, _z = sr.markierungen_bauen(self.kette(), {2, 3})
+        # Stoß A | B bei x = 0: A reicht von +4,25 bis −4,25, B (um 3,25 m nach rechts = Süden versetzt) von +3,25 bis −9,75
+        am_stoss = sorted(round(y, 2) for k, pts, _e in aus if k == "platz" for x, y in map(meter, pts) if abs(x) < 0.01)
+        self.assertEqual(am_stoss, [-7.0, -7.0, 3.75, 3.75])
+
+    def test_kurzer_weg_zwischen_zwei_einmuendungen_bleibt_auf_dem_weg(self):
+        eins = {"highway": "primary", "lanes": "2", "oneway": "yes", "placement": "left_of:1"}
+        r = roh(strassen=[weg(eins, [(1, 0, 0), (2, 10, 0)])])
+        aus, _z = sr.markierungen_bauen(r, {1, 2})
+        for k, pts, _e in aus:
+            if k == "fahrbahn":
+                for _x, y in map(meter, pts):
+                    self.assertAlmostEqual(y, 0.0, delta=0.02)               # vorher: 0 → 2,5 m → 0 auf 10 m
+
+    def test_rampe_laeuft_im_fortsetzenden_weg_weiter(self):
+        eins = {"highway": "primary", "lanes": "2", "oneway": "yes", "placement": "left_of:1"}
+        wege = [weg(eins, [(1, -100, 0), (2, 0, 0)]), weg(dict(eins), [(2, 0, 0), (3, 10, 0)])]
+        plan = sr.PlacementPlan(wege, {2, 3})                               # Knoten 3: Einmündung ohne Fortsetzung, Knoten 2: nur Wegwechsel
+        kurz, lang = plan.fuer([2, 3]), plan.fuer([1, 2])
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(kurz, 10.0, 10.0), 0.0)
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(kurz, 0.0, 10.0), 2.5)          # halbe Rampe (10 von 20 m)
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(lang, 100.0, 100.0), 2.5)       # kein Sprung an der Stoßstelle
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(lang, 90.0, 100.0), 5.0)        # nach 20 m ab der Einmündung die volle Lage
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(lang, 0.0, 100.0), 5.0)         # freies Ende: keine Rampe
+
+    def test_gabel_und_abzweig_sind_keine_fortsetzung(self):
+        eins = {"highway": "primary", "lanes": "2", "oneway": "yes", "placement": "left_of:1"}
+        wege = [weg(eins, [(1, -100, 0), (2, 0, 0)]), weg({"highway": "primary", "lanes": "1", "oneway": "yes"}, [(2, 0, 0), (3, 100, 10)]),
+                weg({"highway": "primary", "lanes": "1", "oneway": "yes"}, [(2, 0, 0), (4, 100, -10)])]
+        plan = sr.PlacementPlan(wege, {2})
+        self.assertAlmostEqual(sr.PlacementPlan.versatz(plan.fuer([1, 2]), 100.0, 100.0), 0.0)     # zwei mögliche Fortsetzungen: Rampe auf null
+
 
 class RadfahrstreifenInTurnLanes(unittest.TestCase):
     def test_ueberschuss_in_turn_lanes_ist_der_radfahrstreifen(self):
@@ -1859,3 +1921,4 @@ class GabelMittellinieEndetAnDerKreuzung(unittest.TestCase):
         self.assertEqual(z, {})
         self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(8.0), {}), [])       # 2 m bis zur Fläche: kein Stummel
         self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(0.0), {}), [])       # beginnt in der Fläche
+

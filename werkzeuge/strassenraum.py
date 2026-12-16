@@ -394,23 +394,168 @@ def versatz_profil(xy, refs, d_funk, bereiche):
     return aus, bezug
 
 
-def versatz_mit_rampe(xy, refs, d, rampe_anfang, rampe_ende):
-    """Placement (F293): Linie um d (m, positiv = rechts der Laufrichtung) verschieben; an den Enden mit Rampe auf null (wo rampe_*)."""
-    if abs(d) < 0.05 or len(xy) < 2:
+PLACEMENT_GERADE_COS = -0.87      # zwei Wegenden an einem Knoten setzen einander fort, wenn sie höchstens 30° von der Geraden abweichen
+
+
+def _weg_schluessel(refs):
+    return (refs[0], refs[1], refs[-2], refs[-1], len(refs))
+
+
+class PlacementPlan:
+    """Placement (F293) über Weggrenzen hinweg (D1c, 16.12.2026). Vorher lief die Verschiebung an jedem Wegende, das an andere Wege stößt, auf
+    null aus – auf halber Weglänge, wenn der Weg kürzer als zwei Rampen war. In OSM sind Straßen an jedem Wechsel der Spurzahl geteilt; bei
+    kurzen Stücken sprang das Band so in wenigen Metern um eine Fahrstreifenbreite hin und zurück (Zickzack, Linien quer im Band, Pfeile
+    schräg zur Fahrbahn). Jetzt:
+    - Setzt ein Weg den anderen am Knoten gerade fort (beide Enden sind füreinander die einzige Fortsetzung, höchstens 30° Knick), behält jeder
+      seine Lage: der OSM-Weg ist die gemeinsame Bezugslinie (z. B. die Mittellinie bei placement:forward=left_of:1), die Linien schließen an.
+      Die Bandkanten gleicht der Auslauf an reinen Übergängen aus (je Kante auf die Mitte zwischen beiden Wegen).
+    - Nur wo ein Weg ohne Fortsetzung an andere stößt (Einmündung, Kreuzung, Gabel), läuft die Verschiebung über PLACEMENT_RAMPE_M auf null
+      aus; ist der Weg kürzer, läuft die Rampe mit gleicher Steigung im fortsetzenden Weg weiter (kein Sprung an der Stoßstelle).
+    wege: [(tags, refs, punkte)] wie roh["strassen"]; geteilt: Knoten, die mehrere Wege teilen."""
+
+    def __init__(self, wege, geteilt):
+        self.eintraege = {}
+        liste, enden = [], {}
+        for t, refs, punkte in wege:
+            if unterirdisch(t) or t.get("area") == "yes" or len(refs) < 2:
+                continue
+            d = None if t.get("bau") else placement_lage(t)
+            xy, _b = lokal(punkte)
+            lang = laengen(xy)[-1]
+            if lang < 0.01:
+                continue
+            e = {"d": d or 0.0, "lang": lang, "breite": band_m(t), "rampe": [None, None], "ursprung": [False, False], "geist": [None, None],
+                 "paar": [None, None], "nachbar": [None, None], "punkte": punkte}
+            self.eintraege.setdefault(_weg_schluessel(refs), e)
+            for am_ende, folge in ((0, xy), (1, xy[::-1])):
+                u = None
+                for q in folge[1:]:
+                    u = _einheit_xy(q[0] - folge[0][0], q[1] - folge[0][1])
+                    if math.hypot(q[0] - folge[0][0], q[1] - folge[0][1]) >= 3.0:
+                        break
+                if u is not None:
+                    enden.setdefault(refs[-1] if am_ende else refs[0], []).append((len(liste), am_ende, u))
+            liste.append((e, refs))
+        # Paare: füreinander die einzige gerade Fortsetzung
+        for k, es in enden.items():
+            if len(es) < 2:
+                continue
+            gegen = {}
+            for a in range(len(es)):
+                gegen[a] = [b for b in range(len(es)) if b != a and es[a][0] != es[b][0]
+                            and es[a][2][0] * es[b][2][0] + es[a][2][1] * es[b][2][1] <= PLACEMENT_GERADE_COS]
+            for a, bs in gegen.items():
+                if len(bs) == 1 and gegen[bs[0]] == [a] and a < bs[0]:
+                    (i, ei, _u), (j, ej, _v) = es[a], es[bs[0]]
+                    liste[i][0]["paar"][ei] = (j, ej)
+                    liste[j][0]["paar"][ej] = (i, ei)
+        # Rampen: Ursprung an Enden ohne Fortsetzung, die an andere Wege stoßen; der Rest läuft in den fortsetzenden Weg weiter
+        offen = []
+        for i, (e, refs) in enumerate(liste):
+            for am_ende in (0, 1):
+                if e["paar"][am_ende] is None and (refs[-1] if am_ende else refs[0]) in geteilt and abs(e["d"]) >= 0.05:
+                    e["rampe"][am_ende] = (-e["d"], PLACEMENT_RAMPE_M)
+                    e["ursprung"][am_ende] = True
+                    offen.append((i, am_ende))
+        while offen:
+            i, am_ende = offen.pop()
+            e = liste[i][0]
+            delta, rest = e["rampe"][am_ende]
+            if rest <= e["lang"] + 0.01:
+                continue
+            ziel = e["paar"][1 - am_ende]
+            if ziel is None:
+                continue
+            j, ej = ziel
+            vz = 1.0 if ej != 1 - am_ende else -1.0            # gleiche Laufrichtung: das Ende des einen ist der Anfang des anderen
+            liste[j][0]["rampe"][ej] = (vz * delta * (1 - e["lang"] / rest), rest - e["lang"])
+            offen.append((j, ej))
+        for i, (e, refs) in enumerate(liste):
+            for am_ende in (0, 1):
+                if e["paar"][am_ende] is None:
+                    continue
+                j, ej = e["paar"][am_ende]
+                f = liste[j][0]
+                vz = 1.0 if ej != am_ende else -1.0
+                eigen = self.versatz(e, e["lang"] if am_ende else 0.0, e["lang"])
+                fremd = self.versatz(f, f["lang"] if ej else 0.0, f["lang"])
+                e["nachbar"][am_ende] = (vz * fremd - eigen, f["breite"])
+                e["geist"][am_ende] = f["punkte"][-2] if ej else f["punkte"][1]
+        for e, _refs in liste:
+            del e["punkte"]
+
+    @staticmethod
+    def einzeln(d, rampe_anfang, rampe_ende, lang):
+        """Eintrag für einen Weg, den der Plan nicht kennt (Zufahrten): Rampe an beiden Enden, die an andere Wege stoßen."""
+        return {"d": d, "lang": lang, "breite": None, "rampe": [(-d, PLACEMENT_RAMPE_M) if rampe_anfang else None, (-d, PLACEMENT_RAMPE_M) if rampe_ende else None],
+                "ursprung": [rampe_anfang, rampe_ende], "geist": [None, None], "paar": [None, None], "nachbar": [None, None]}
+
+    def fuer(self, refs):
+        return self.eintraege.get(_weg_schluessel(refs)) if len(refs) >= 2 else None
+
+    @staticmethod
+    def versatz(e, wo, ende):
+        """Abstand der Fahrbahnmitte rechts vom Weg an der Stelle wo (ende: Länge des Wegs in derselben Zählung)."""
+        w = wo * e["lang"] / ende if ende > 0 else 0.0
+        teile = []
+        for am_ende, rampe in enumerate(e["rampe"]):
+            if rampe is None:
+                teile.append(0.0)
+                continue
+            delta, rest = rampe
+            ab = (e["lang"] - w) if am_ende else w
+            teile.append(delta * max(0.0, 1.0 - ab / rest))
+        if e["ursprung"][0] and e["ursprung"][1]:
+            # beide Enden ohne Fortsetzung und der Weg kürzer als zwei Rampen: die Rampen überlagern sich nicht über null hinaus
+            anteil = min(1.0, (teile[0] + teile[1]) / -e["d"]) if abs(e["d"]) > 1e-9 else 0.0
+            return e["d"] * (1.0 - anteil)
+        return e["d"] + teile[0] + teile[1]
+
+    @staticmethod
+    def bewegt(e):
+        return e is not None and (abs(e["d"]) >= 0.05 or any(r is not None and abs(r[0]) >= 0.05 for r in e["rampe"]))
+
+
+def _einheit_xy(x, y):
+    n = math.hypot(x, y)
+    return (x / n, y / n) if n > 1e-9 else None
+
+
+def placement_versetzen(xy, refs, bezug, e):
+    """Weg (lokale Meter) nach dem Eintrag e des PlacementPlan verschieben → (xy, refs). An einem Ende mit Fortsetzung zählt die Richtung
+    des Nachbarwegs mit (Winkelhalbierende), damit beide Wege am Knoten im selben Punkt enden."""
+    if not PlacementPlan.bewegt(e) or len(xy) < 2:
         return list(xy), list(refs)
     ende = laengen(xy)[-1]
-    lauf = min(PLACEMENT_RAMPE_M, ende / 2)
-
-    def d_funk(w):
-        f = 1.0
-        if rampe_anfang and lauf > 0:
-            f = min(f, w / lauf)
-        if rampe_ende and lauf > 0:
-            f = min(f, (ende - w) / lauf)
-        return d * f
-
-    bereiche = ([(0.0, lauf)] if rampe_anfang else []) + ([(ende - lauf, ende)] if rampe_ende else [])
-    return versatz_profil(xy, refs, d_funk, bereiche)
+    x0, y0, mx, my = bezug
+    pts, rf, vor, hinten = list(xy), list(refs), 0.0, False
+    for am_ende in (0, 1):
+        g = e["geist"][am_ende]
+        if g is None:
+            continue
+        q = ((g[0] - x0) * mx, (g[1] - y0) * my)
+        ab = math.hypot(q[0] - xy[-1 if am_ende else 0][0], q[1] - xy[-1 if am_ende else 0][1])
+        if ab < 0.5:
+            continue
+        if am_ende:
+            pts.append(q)
+            rf.append(None)
+            hinten = True
+        else:
+            pts.insert(0, q)
+            rf.insert(0, None)
+            vor = ab
+    bereiche = []
+    for am_ende, rampe in enumerate(e["rampe"]):
+        if rampe is not None:
+            lauf = min(ende, rampe[1] * ende / e["lang"])
+            bereiche.append((vor + ende - lauf, vor + ende) if am_ende else (vor, vor + lauf))
+    neu, rf2 = versatz_profil(pts, rf, lambda w: PlacementPlan.versatz(e, min(max(w - vor, 0.0), ende), ende), bereiche)
+    if vor:
+        neu, rf2 = neu[1:], rf2[1:]
+    if hinten:
+        neu, rf2 = neu[:-1], rf2[:-1]
+    return neu, rf2
 
 
 # Übergänge enden am Fahrbahnrand (Nutzerin 14.12.2026: „stehen über die Straße hinaus oder sind schräg“). Ein Weg
@@ -499,27 +644,25 @@ def uebergaenge_bauen(roh, geteilt=None):
             for k in set(refs):
                 nutzung[k] = nutzung.get(k, 0) + 1
         geteilt = {k for k, v in nutzung.items() if v >= 2}
+    plan = PlacementPlan(roh["strassen"] + roh["zufahrten"], geteilt)
     trage = {}         # Knoten → [(breite, vorher, ort, nachher)] der Fahrbahnen, die ihn tragen
     for t, refs, punkte in roh["strassen"] + roh["zufahrten"]:
         if unterirdisch(t) or t.get("area") == "yes":
             continue
         breite = band_m(t)
-        d_pl = None if t.get("bau") else placement_lage(t)
-        if d_pl is not None:
+        e_pl = None if t.get("bau") else plan.fuer(refs)
+        if not PlacementPlan.bewegt(e_pl):
+            e_pl = None
+        if e_pl is not None:
             weg_s = laengen(lokal(punkte)[0])
         for i, ref in enumerate(refs):
             if ref in wichtig:
                 vor_, ort_, nach_ = punkte[i - 1] if i > 0 else None, punkte[i], punkte[i + 1] if i + 1 < len(punkte) else None
-                if d_pl is not None:
+                if e_pl is not None:
                     # F293: die Fahrbahnmitte liegt seitlich vom Weg; der Übergang quert die ganze Fahrbahn und ist auf ihre Mitte gelegt
-                    lauf_ = min(PLACEMENT_RAMPE_M, weg_s[-1] / 2)
-                    f = 1.0
-                    if refs[0] in geteilt and lauf_ > 0:
-                        f = min(f, weg_s[i] / lauf_)
-                    if refs[-1] in geteilt and lauf_ > 0:
-                        f = min(f, (weg_s[-1] - weg_s[i]) / lauf_)
+                    d_pl, f = PlacementPlan.versatz(e_pl, weg_s[i], weg_s[-1]), 1.0
                     r_ = richtung(vor_, ort_, nach_)
-                    if r_ is not None and f > 0:
+                    if r_ is not None and abs(d_pl) > 1e-6:
                         my_, mx_ = meter_je_grad(ort_[1])
                         n_ = math.hypot(*r_)
                         vx, vy = r_[1] / n_ * d_pl * f / mx_, -r_[0] / n_ * d_pl * f / my_      # rechts der Laufrichtung
@@ -737,6 +880,20 @@ def spuren(tags, mit_turn=True, plausibel=True):
     t_vor, t_rueck = turn_zahlen(tags) if mit_turn else (None, None)
     t_vor = t_vor if t_vor and t_vor <= 8 else None
     t_rueck = t_rueck if t_rueck and t_rueck <= 8 else None
+    # D1c: lanes zählt nur Fahrstreifen für Kraftfahrzeuge, die Schlüssel …:lanes zählen den Radfahrstreifen mit (OSM-Wiki „Lanes“, Beispiel
+    # lanes=3 mit turn:lanes=left|through|through|right und cycleway:lanes=no|no|lane|no; gelesen 16.12.2026). Hat turn:lanes genau so viele
+    # Einträge mehr, wie der Weg Radfahrstreifen hat, ist der Überschuss der Radfahrstreifen – die Zahl aus lanes bleibt. Welcher Eintrag der
+    # Radfahrstreifen ist, steht nur in bicycle:lanes/cycleway:lanes; ohne sie bleiben die Pfeile dieses Wegs weg (gezählt), statt zu raten.
+    rad_ = rad_seiten(tags)
+    if eins:
+        if t_vor and n is not None and rad_ and t_vor - n == len(rad_):
+            t_vor = None
+    else:
+        v_, r_ = _zahl(tags.get("lanes:forward")), _zahl(tags.get("lanes:backward"))
+        if t_vor and v_ is not None and "right" in rad_ and t_vor - v_ == 1:
+            t_vor = None
+        if t_rueck and r_ is not None and "left" in rad_ and t_rueck - r_ == 1:
+            t_rueck = None
     if eins:
         if t_vor and (n is None or t_vor > n):
             n = t_vor
@@ -880,20 +1037,6 @@ def zufahrt_achse(xy, s, wo, vorwaerts, lang=6.0):
     if abs(hinten - innen) >= 1.0:
         a, b = punkt_bei(xy, s, hinten), punkt_bei(xy, s, innen)
     else:                                            # am Wegrand: die Sehne nach vorn nehmen
-    # D1c: lanes zählt nur Fahrstreifen für Kraftfahrzeuge, die Schlüssel …:lanes zählen den Radfahrstreifen mit (OSM-Wiki „Lanes“, Beispiel
-    # lanes=3 mit turn:lanes=left|through|through|right und cycleway:lanes=no|no|lane|no; gelesen 16.12.2026). Hat turn:lanes genau so viele
-    # Einträge mehr, wie der Weg Radfahrstreifen hat, ist der Überschuss der Radfahrstreifen – die Zahl aus lanes bleibt. Welcher Eintrag der
-    # Radfahrstreifen ist, steht nur in bicycle:lanes/cycleway:lanes; ohne sie bleiben die Pfeile dieses Wegs weg (gezählt), statt zu raten.
-    rad_ = rad_seiten(tags)
-    if eins:
-        if t_vor and n is not None and rad_ and t_vor - n == len(rad_):
-            t_vor = None
-    else:
-        v_, r_ = _zahl(tags.get("lanes:forward")), _zahl(tags.get("lanes:backward"))
-        if t_vor and v_ is not None and "right" in rad_ and t_vor - v_ == 1:
-            t_vor = None
-        if t_rueck and r_ is not None and "left" in rad_ and t_rueck - r_ == 1:
-            t_rueck = None
         a, b = punkt_bei(xy, s, innen), punkt_bei(xy, s, min(max(innen + vz * lang, 0.0), ende))
     ort = punkt_bei(xy, s, innen)
     if a is None or b is None or ort is None:
@@ -1715,6 +1858,26 @@ def _an_strassenmitte(linie, strassen, z):
     return [(p[0] + dx * max(0.0, 1.0 - l / rampe), p[1] + dy * max(0.0, 1.0 - l / rampe)) for p, l in zip(linie, laenge)]
 
 
+GABEL_MITTE_MIN_M = 3.0        # kürzer bleibt von einer an der Kreuzung gekappten Gabel-Mittellinie nichts übrig
+
+
+def _bis_zur_sperre(linie, sperre, z):
+    """G1: die Mittellinie zwischen den Ästen (ab dem Gabelknoten, Längen-/Breitengrad) endet an der ersten Kreuzungsfläche oder Furt (`sperre`,
+    _Sperren). → die Linie bis dorthin; leer, wenn sie schon am Anfang darin liegt oder kürzer als GABEL_MITTE_MIN_M bliebe."""
+    if len(linie) < 2:
+        return linie
+    teile = sperre.kappen(linie)
+    if len(teile) == 1 and teile[0][0] == linie[0] and teile[0][-1] == linie[-1]:
+        return linie
+    z["gabel_mitte_an_kreuzung_gekappt"] = z.get("gabel_mitte_an_kreuzung_gekappt", 0) + 1
+    if not teile or teile[0][0] != linie[0]:
+        return []
+    my, mx = meter_je_grad(linie[0][1])
+    if sum(math.hypot((b[0] - a[0]) * mx, (b[1] - a[1]) * my) for a, b in zip(teile[0], teile[0][1:])) < GABEL_MITTE_MIN_M:
+        return []
+    return teile[0]
+
+
 def _ohne(frei, fenster):
     """Abschnitte [(von, bis)] ohne die Fenster."""
     aus = list(frei)
@@ -1858,26 +2021,6 @@ def _malen(zeilen, ring, z, x0, y0):
             ya_, yb_ = (ya - y0) / z, (yb - y0) / z
             if (ya_ <= yc) != (yb_ <= yc):
                 xs.append((xa + (xb - xa) * (yc - ya_) / (yb_ - ya_) - x0) / z)
-GABEL_MITTE_MIN_M = 3.0        # kürzer bleibt von einer an der Kreuzung gekappten Gabel-Mittellinie nichts übrig
-
-
-def _bis_zur_sperre(linie, sperre, z):
-    """G1: die Mittellinie zwischen den Ästen (ab dem Gabelknoten, Längen-/Breitengrad) endet an der ersten Kreuzungsfläche oder Furt (`sperre`,
-    _Sperren). → die Linie bis dorthin; leer, wenn sie schon am Anfang darin liegt oder kürzer als GABEL_MITTE_MIN_M bliebe."""
-    if len(linie) < 2:
-        return linie
-    teile = sperre.kappen(linie)
-    if len(teile) == 1 and teile[0][0] == linie[0] and teile[0][-1] == linie[-1]:
-        return linie
-    z["gabel_mitte_an_kreuzung_gekappt"] = z.get("gabel_mitte_an_kreuzung_gekappt", 0) + 1
-    if not teile or teile[0][0] != linie[0]:
-        return []
-    my, mx = meter_je_grad(linie[0][1])
-    if sum(math.hypot((b[0] - a[0]) * mx, (b[1] - a[1]) * my) for a, b in zip(teile[0], teile[0][1:])) < GABEL_MITTE_MIN_M:
-        return []
-    return teile[0]
-
-
         xs.sort()
         for k in range(0, len(xs) - 1, 2):
             i0, i1 = max(0, int(math.ceil(xs[k] - 0.5))), min(w - 1, int(math.floor(xs[k + 1] - 0.5)))
@@ -2336,6 +2479,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
     # Breite des anderen Wegs an einem reinen Übergang (genau zwei Wege, beide enden dort): dorthin läuft das Band aus
     uebergang = {k: e for k, e in enden.items() if len(e) == 2 and grad.get(k) == 2}
 
+    plan = PlacementPlan(roh["strassen"] + roh.get("zufahrten", []), geteilt)
     # 1. Durchgang: Wege vorbereiten (geglättet wie die Ebene „strassen“, Längen, Spuren) und ins Gitter legen
     wege, gitter, an_knoten = [], _Gitter(), {}
     for t, refs0, punkte in roh["strassen"]:
@@ -2350,9 +2494,13 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         for alt_i, neu_i in abbild.items():
             refs[neu_i] = refs0[alt_i]
         d_pl = None if t.get("bau") else placement_lage(t)
+        e_pl = plan.fuer(refs0)
+        rand_pl = [None, None]                          # je Wegende: Lage des Nachbarbands (Mitte seitlich von der eigenen, Breite) an einer Fortsetzung
+        if e_pl is not None:
+            rand_pl = list(e_pl["nachbar"])
+            xy, refs = placement_versetzen(xy, refs, bezug, e_pl)
         if d_pl is not None:
             z["placement"] += 1
-            xy, refs = versatz_mit_rampe(xy, refs, d_pl, refs0[0] in geteilt, refs0[-1] in geteilt)
         elif t.get("placement") or t.get("placement:forward") or t.get("placement:backward"):
             z["placement_ohne_wirkung"] += 1
         e0, e1 = gabel_info.get((refs0[0], refs0[1])), gabel_info.get((refs0[-1], refs0[-2]))
@@ -2367,6 +2515,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         if t.get("oneway") == "-1":
             xy, refs = xy[::-1], refs[::-1]
             gabel_prof = [(not am, wtab) for am, wtab in gabel_prof]
+            rand_pl = [None if r_ is None else (-r_[0], r_[1]) for r_ in rand_pl[::-1]]
         s = laengen(xy)
         if s[-1] < 3:
             continue
@@ -2397,18 +2546,28 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         auto_l = -breite / 2 + (RAD_M if "left" in ex else 0.0)
         auto_r = breite / 2 - (RAD_M if "right" in ex else 0.0)
         # an reinen Übergängen (zwei Wege, beide enden dort) läuft das Band auf die Mitte zur Nachbarbreite aus
-        ziele = []
-        for ref in (refs[0], refs[-1]):
+        ziele, kanten = [], []                       # Zielbreite und (links, rechts) der Bandkanten am Wegende, seitlich von der eigenen Mitte
+        for ref, nachbar_ in zip((refs[0], refs[-1]), rand_pl):
             e = uebergang.get(ref)
+            if e and nachbar_ is not None and (abs(nachbar_[0]) > 0.2 or abs(nachbar_[1] - breite) > 0.4):
+                # Fortsetzung mit anderer Breite oder Lage (placement): jede Kante läuft auf die Mitte zwischen beiden Bändern aus
+                li = (-breite / 2 + nachbar_[0] - nachbar_[1] / 2) / 2
+                re_ = (breite / 2 + nachbar_[0] + nachbar_[1] / 2) / 2
+                if re_ - li > 1.0 and li < -0.5 and re_ > 0.5:
+                    ziele.append(re_ - li)
+                    kanten.append((li, re_))
+                    continue
             if e and abs(e[0] - e[1]) > 0.4:
                 ander = e[1] if abs(e[0] - breite) < abs(e[1] - breite) else e[0]
                 ziele.append((breite + ander) / 2)
+                kanten.append((-ziele[-1] / 2, ziele[-1] / 2))
             else:
                 ziele.append(None)
+                kanten.append(None)
         w = {"t": t, "hw": hw, "sp": sp, "vor": vor, "rueck": rueck, "n": vor + rueck, "breite": breite, "xy": xy,
              "bezug": bezug, "refs": refs, "s": s, "g": global_(xy, bezug), "nr": len(wege), "ex": ex,
              "auto_l": auto_l, "auto_r": auto_r, "spur": (auto_r - auto_l) / (vor + rueck),
-             "ziel_a": ziele[0], "ziel_e": ziele[1], "gabel": gabel_prof}
+             "ziel_a": ziele[0], "ziel_e": ziele[1], "kante_a": kanten[0], "kante_e": kanten[1], "gabel": gabel_prof}
         gitter.aufnehmen(w, w["g"])
         for r in refs:
             if r is not None:
@@ -2837,21 +2996,23 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
         extra = (round(breite, 2), hw, 1) if bau else (round(breite, 2), hw)
         if len(teil) >= 2:
             aus.append(("fahrbahn", global_(teil, bezug), extra))
-        for ziel, a0, a1, am_anfang in ((ziel_a, 0.0, lauf, True), (ziel_e, ende - lauf, ende, False)):
+        for ziel, kante, a0, a1, am_anfang in ((ziel_a, w["kante_a"], 0.0, lauf, True), (ziel_e, w["kante_e"], ende - lauf, ende, False)):
             if ziel is None:
                 continue
             st = stueck(xy, s, a0, a1)
             if len(st) < 2:
                 continue
-            aus.append(("fahrbahn", global_(st, bezug), (round(min(ziel, breite), 2), hw) + ((1,) if bau else ())))
+            # die Linie in der Mitte nur so breit, dass sie auf beiden Seiten in der Fläche bleibt (die Kanten laufen einzeln aus)
+            aus.append(("fahrbahn", global_(st, bezug), (round(2 * min(-kante[0], kante[1], breite / 2), 2), hw) + ((1,) if bau else ())))
             ls = laengen(st)
             links, rechts = versetzen(st, -1.0), versetzen(st, 1.0)
             ring_l, ring_r = [], []
             for p, pl, pr, wo in zip(st, links, rechts, ls):
                 anteil = wo / ls[-1] if am_anfang else 1 - wo / ls[-1]       # 0 am Wegende, 1 zur Wegmitte
-                halb = (ziel + (breite - ziel) * anteil) / 2
-                ring_l.append((p[0] + (pl[0] - p[0]) * halb, p[1] + (pl[1] - p[1]) * halb))
-                ring_r.append((p[0] + (pr[0] - p[0]) * halb, p[1] + (pr[1] - p[1]) * halb))
+                h_l = -(kante[0] + (-breite / 2 - kante[0]) * anteil)
+                h_r = kante[1] + (breite / 2 - kante[1]) * anteil
+                ring_l.append((p[0] + (pl[0] - p[0]) * h_l, p[1] + (pl[1] - p[1]) * h_l))
+                ring_r.append((p[0] + (pr[0] - p[0]) * h_r, p[1] + (pr[1] - p[1]) * h_r))
             aus.append(("platz", global_(ring_l + ring_r[::-1], bezug), (round(max(ziel, breite), 2), hw) + ((1,) if bau else ())))
         z["fahrbahnen"] += 1
         z["bau"] += bau
@@ -3097,7 +3258,25 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                             d = links_k + (rueck + i + 0.5) * spur_k
                         else:
                             d = -links_k - (rueck - i - 0.5) * spur_k
+                        ux, uy = ux0, uy0
                         mitte = (px_ + uy * d, py_ - ux * d)
+                        if lage_ss is not None or gabel_skala:
+                            # D1c: wo die Fahrstreifen einer Insel ausweichen oder im Gabelast schmaler werden, liegt der Pfeil in der Achse
+                            # seines Fahrstreifens – Spitze und Fuß (5 m dahinter) aus derselben Rechnung wie die Leitlinien (lage), sonst
+                            # stand er gerade, während die Linien neben ihm schwenkten, und lag mit dem Fuß auf einer Linie
+                            wo_f = wo_ - 5.0 if vorwaerts else wo_ + 5.0
+                            pf_ = punkt_bei(xy, s, min(max(wo_f, 0.0), ende))
+                            if pf_ is not None:
+                                lf_, rf_ = lage(min(max(wo_f, 0.0), ende))
+                                sf_ = (rf_ - lf_) / n
+                                df_ = lf_ + (rueck + i + 0.5) * sf_ if vorwaerts else lf_ + (rueck - i - 0.5) * sf_      # rechts der Wegrichtung
+                                dt_ = d if vorwaerts else -d
+                                nx_, ny_ = (uy0, -ux0) if vorwaerts else (-uy0, ux0)                                    # rechts der Wegrichtung
+                                fuss_ = (pf_[0][0] + nx_ * df_, pf_[0][1] + ny_ * df_)
+                                spitze_ = (px_ + nx_ * dt_, py_ + ny_ * dt_)
+                                r_ = _unit((spitze_[0] - fuss_[0], spitze_[1] - fuss_[1]))
+                                if r_ and r_[0] * ux0 + r_[1] * uy0 > 0.94:               # höchstens 20° neben der Wegachse
+                                    ux, uy = r_
                         if halt and halt[2]:                # schiefe Haltelinie: jeder Pfeil gleich weit vor ihr
                             mitte = (mitte[0] + ux * halt[2] * d, mitte[1] + uy * halt[2] * d)
                         gm = global_([mitte, (mitte[0] - ux * 5.0, mitte[1] - uy * 5.0)], bezug)
@@ -3258,25 +3437,7 @@ def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform=PFEI
     if furten is None:
         furten = uebergaenge_bauen(roh, geteilt)[3]
     return markierungen_bauen(roh, geteilt, furten, pfeilform)
-                        ux, uy = ux0, uy0
 
-                        if lage_ss is not None or gabel_skala:
-                            # D1c: wo die Fahrstreifen einer Insel ausweichen oder im Gabelast schmaler werden, liegt der Pfeil in der Achse
-                            # seines Fahrstreifens – Spitze und Fuß (5 m dahinter) aus derselben Rechnung wie die Leitlinien (lage), sonst
-                            # stand er gerade, während die Linien neben ihm schwenkten, und lag mit dem Fuß auf einer Linie
-                            wo_f = wo_ - 5.0 if vorwaerts else wo_ + 5.0
-                            pf_ = punkt_bei(xy, s, min(max(wo_f, 0.0), ende))
-                            if pf_ is not None:
-                                lf_, rf_ = lage(min(max(wo_f, 0.0), ende))
-                                sf_ = (rf_ - lf_) / n
-                                df_ = lf_ + (rueck + i + 0.5) * sf_ if vorwaerts else lf_ + (rueck - i - 0.5) * sf_      # rechts der Wegrichtung
-                                dt_ = d if vorwaerts else -d
-                                nx_, ny_ = (uy0, -ux0) if vorwaerts else (-uy0, ux0)                                    # rechts der Wegrichtung
-                                fuss_ = (pf_[0][0] + nx_ * df_, pf_[0][1] + ny_ * df_)
-                                spitze_ = (px_ + nx_ * dt_, py_ + ny_ * dt_)
-                                r_ = _unit((spitze_[0] - fuss_[0], spitze_[1] - fuss_[1]))
-                                if r_ and r_[0] * ux0 + r_[1] * uy0 > 0.94:               # höchstens 20° neben der Wegachse
-                                    ux, uy = r_
 
 # ---------- Runde Kurven (W90, 14.12.2026) ----------
 # Die Grundkarte (Geofabrik-Shortbread) reicht bis Zoom 14 und wird darüber nur vergrößert: Kurven aus wenigen
@@ -3369,7 +3530,7 @@ def bau_art(tags):
     return None
 
 
-def strassen_lesen(pfad, geteilt=None, gabel=None):
+def strassen_lesen(pfad, geteilt=None, gabel=None, plan=None):
     """OSM → [(merkmale, [(lon, lat), …])] geglättet, Merkmale wie Shortbread „streets“ (kind, tunnel, bridge, service)."""
     import osmium
 
@@ -3402,9 +3563,11 @@ def strassen_lesen(pfad, geteilt=None, gabel=None):
             fest = {i for i, (r, _) in enumerate(lage) if r in geteilt or r in punkte_fest}
             neu, _ = glaetten(xy, fest, BOGEN_MAX_M[familie])
             if familie == "strasse" and not bau and hw in KLASSE_M and not unterirdisch(t):
-                d_pl = placement_lage(t)
-                if d_pl is not None:                 # F293: Linie dort, wo das Band liegt (deckungsgleich mit den Markierungen)
-                    neu, _ = versatz_mit_rampe(neu, [None] * len(neu), d_pl, lage[0][0] in geteilt, lage[-1][0] in geteilt)
+                e_pl = plan.fuer([r for r, _ in lage]) if plan is not None else None
+                if e_pl is None and placement_lage(t) is not None:
+                    e_pl = PlacementPlan.einzeln(placement_lage(t), lage[0][0] in geteilt, lage[-1][0] in geteilt, laengen(xy)[-1])
+                if e_pl is not None:                 # F293: Linie dort, wo das Band liegt (deckungsgleich mit den Markierungen)
+                    neu, _ = placement_versetzen(neu, [None] * len(neu), bezug, e_pl)
             if gabel and familie == "strasse" and not bau and hw in KLASSE_M and not unterirdisch(t) and len(lage) >= 2:
                 e0, e1 = gabel.get((lage[0][0], lage[1][0])), gabel.get((lage[-1][0], lage[-2][0]))
                 e0, e1 = (e0 if e0 and e0["anfang"] else None), (e1 if e1 and not e1["anfang"] else None)
@@ -3801,7 +3964,7 @@ def main():
         zaehler.update(zk)
         print(f"  Markierungen (Stufe C): {zm}")
     if "--kurven" in sys.argv:
-        strassen = strassen_lesen(argumente[0], geteilt, gabel_profile(roh))
+        strassen = strassen_lesen(argumente[0], geteilt, gabel_profile(roh), PlacementPlan(roh["strassen"] + roh["zufahrten"], geteilt))
         zaehler["strassen"] = len(strassen)
         print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen, form if "--markierungen" in sys.argv else "linie")

@@ -43,7 +43,7 @@ import sys
 import time
 from pathlib import Path
 
-from strassenraum import (gabel_profile, gabel_versatz, sammeln, placement_lage, versatz_mit_rampe, BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, band_m, ebene, global_, glaetten, kachel_xy,
+from strassenraum import (gabel_profile, gabel_versatz, sammeln, placement_lage, placement_versetzen, PlacementPlan, BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, band_m, ebene, global_, glaetten, kachel_xy,
                           laengen, linie_befehle, lokal, meter_je_grad, stueck, versetzen, varint, zickzack, zuschneiden)
 
 FASSUNG = 1
@@ -213,7 +213,8 @@ def lesen(pfad, geteilt=None):
          "stopp": 0, "vorfahrt": 0, "zebra": 0, "versetzt": 0}
 
     bandbreite = band_m                  # dieselbe Breite wie das Fahrbahnband (mit Radfahrstreifen, F274)
-    gabel = gabel_profile(sammeln(pfad))  # Gabelungen (F275 neu): die Äste liegen dort, wo das Band liegt
+    roh_ = sammeln(pfad)
+    gabel = gabel_profile(roh_)           # Gabelungen (F275 neu): die Äste liegen dort, wo das Band liegt
 
     class Zaehler(osmium.SimpleHandler):
         def way(self, w):
@@ -231,6 +232,8 @@ def lesen(pfad, geteilt=None):
     del grad
     if geteilt is None:
         geteilt = geteilte_knoten(pfad)
+    plan = PlacementPlan(roh_["strassen"] + roh_["zufahrten"], geteilt)
+    del roh_
 
     fest_knoten = set()
     knoten_punkte = {}           # Knoten-id → [(merkmale, lon, lat, richtung)] der Stopp-/Vorfahrt-/Zebra-/Schild-Punkte
@@ -294,9 +297,11 @@ def lesen(pfad, geteilt=None):
             refs = [None] * len(xy)
             for alt_i, neu_i in abbild.items():
                 refs[neu_i] = lage[alt_i][0]
-            d_pl = placement_lage(t)              # F293: das Band liegt nicht mittig auf dem Weg
-            if d_pl is not None:
-                xy, refs = versatz_mit_rampe(xy, refs, d_pl, lage[0][0] in geteilt, lage[-1][0] in geteilt)
+            e_pl = plan.fuer([r for r, _ in lage])   # F293: das Band liegt nicht mittig auf dem Weg
+            if e_pl is None and placement_lage(t) is not None:
+                e_pl = PlacementPlan.einzeln(placement_lage(t), lage[0][0] in geteilt, lage[-1][0] in geteilt, laengen(xy)[-1])
+            if e_pl is not None:
+                xy, refs = placement_versetzen(xy, refs, bezug, e_pl)
             if gabel and len(lage) >= 2:          # F275 neu: Gabelast dort, wo das Band liegt
                 e0, e1 = gabel.get((lage[0][0], lage[1][0])), gabel.get((lage[-1][0], lage[-2][0]))
                 e0, e1 = (e0 if e0 and e0["anfang"] else None), (e1 if e1 and not e1["anfang"] else None)
