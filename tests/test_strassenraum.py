@@ -1833,3 +1833,29 @@ class RadfahrstreifenInTurnLanes(unittest.TestCase):
         self.assertEqual(sr.spuren(zwei), (2, 1))
         aus, z = sr.markierungen_bauen(roh(strassen=[weg(t, [(1, -60, 0), (2, 60, 0)])]), set())
         self.assertEqual((z["pfeile"], z["pfeil_ohne_passende_zahl"]), (0, 1))      # welcher Eintrag der Radfahrstreifen ist, steht nicht da: keine Pfeile
+
+
+class GabelMittellinieEndetAnDerKreuzung(unittest.TestCase):
+    """M3/M4: die Mittellinie zwischen den Ästen lief als durchgezogene Linie quer über eine weite Kreuzung."""
+
+    def linie(self):
+        return [ort(x, 0) for x in range(0, 41, 5)]
+
+    def kreis(self, x, r=6.0):
+        s = sr._Sperren()
+        s.aufnehmen([ort(x + r * math.cos(2 * math.pi * j / 16), r * math.sin(2 * math.pi * j / 16)) for j in range(16)])
+        return s
+
+    def test_endet_am_rand_der_kreuzungsflaeche(self):
+        z = {}
+        neu = sr._bis_zur_sperre(self.linie(), self.kreis(30.0), z)
+        self.assertAlmostEqual(meter(neu[0])[0], 0.0, delta=0.01)
+        self.assertAlmostEqual(meter(neu[-1])[0], 24.0, delta=0.2)           # nicht dahinter weiter
+        self.assertEqual(z["gabel_mitte_an_kreuzung_gekappt"], 1)
+
+    def test_ohne_kreuzung_unveraendert_und_stummel_faellt_weg(self):
+        z = {}
+        self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(200.0), z), self.linie())
+        self.assertEqual(z, {})
+        self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(8.0), {}), [])       # 2 m bis zur Fläche: kein Stummel
+        self.assertEqual(sr._bis_zur_sperre(self.linie(), self.kreis(0.0), {}), [])       # beginnt in der Fläche

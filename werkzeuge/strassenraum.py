@@ -1858,6 +1858,26 @@ def _malen(zeilen, ring, z, x0, y0):
             ya_, yb_ = (ya - y0) / z, (yb - y0) / z
             if (ya_ <= yc) != (yb_ <= yc):
                 xs.append((xa + (xb - xa) * (yc - ya_) / (yb_ - ya_) - x0) / z)
+GABEL_MITTE_MIN_M = 3.0        # kürzer bleibt von einer an der Kreuzung gekappten Gabel-Mittellinie nichts übrig
+
+
+def _bis_zur_sperre(linie, sperre, z):
+    """G1: die Mittellinie zwischen den Ästen (ab dem Gabelknoten, Längen-/Breitengrad) endet an der ersten Kreuzungsfläche oder Furt (`sperre`,
+    _Sperren). → die Linie bis dorthin; leer, wenn sie schon am Anfang darin liegt oder kürzer als GABEL_MITTE_MIN_M bliebe."""
+    if len(linie) < 2:
+        return linie
+    teile = sperre.kappen(linie)
+    if len(teile) == 1 and teile[0][0] == linie[0] and teile[0][-1] == linie[-1]:
+        return linie
+    z["gabel_mitte_an_kreuzung_gekappt"] = z.get("gabel_mitte_an_kreuzung_gekappt", 0) + 1
+    if not teile or teile[0][0] != linie[0]:
+        return []
+    my, mx = meter_je_grad(linie[0][1])
+    if sum(math.hypot((b[0] - a[0]) * mx, (b[1] - a[1]) * my) for a, b in zip(teile[0], teile[0][1:])) < GABEL_MITTE_MIN_M:
+        return []
+    return teile[0]
+
+
         xs.sort()
         for k in range(0, len(xs) - 1, 2):
             i0, i1 = max(0, int(math.ceil(xs[k] - 0.5))), min(w - 1, int(math.floor(xs[k + 1] - 0.5)))
@@ -3172,11 +3192,26 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
             if 0.05 < math.hypot(km(cs)[0] - km(ca)[0], km(cs)[1] - km(ca)[1]) <= GABEL_KEIL_MAX_M:
                 aus.append(("platz", [(lon_c, lat_c), cs, ca], None))
                 z["gabel_keil"] = z.get("gabel_keil", 0) + 1
-    # F275 neu: die Mittellinie der Straße läuft zwischen den Ästen bis zur Nase weiter
+    # F275 neu: die Mittellinie der Straße läuft zwischen den Ästen bis zur Nase weiter – nach G1 nur bis zum ersten echten Ende. D1c: Sie endet
+    # an der nächsten Kreuzungsfläche (Kreis um den Knoten wie in der Prüfregel „kreuzung“, Fächer) und an der nächsten Furt; vorher lief sie
+    # an weiten Kreuzungen als durchgezogene Linie quer über die Kreuzung (Berlin-Lauf D1b, 2 Stellen)
+    enden_ = _Sperren()
+    for lon_k, lat_k, r_k in kreuzungen.values():
+        my_k, mx_k = meter_je_grad(lat_k)
+        enden_.aufnehmen([(lon_k + r_k * math.cos(2 * math.pi * j / 16) / mx_k, lat_k + r_k * math.sin(2 * math.pi * j / 16) / my_k) for j in range(16)])
+    for ringe_ in faecher_je_knoten.values():
+        for ring_, _halb in ringe_:
+            enden_.aufnehmen(ring_)
+    for ring_ in furt_sperre.ringe:
+        enden_.aufnehmen(ring_)
+    strassen_mitten = [q_[1] for q_ in aus if q_[0] in ("mitte", "mitte-voll")]
     for k, v in gabel_info.items():
         if k[0] == "mitte":
             for linie_ in v[0]:                      # Doppellinie: Fahrtrichtungstrennung zwischen den Ästen
-                linie_ = _an_strassenmitte(linie_, [q_[1] for q_ in aus if q_[0] in ("mitte", "mitte-voll")], z)
+                linie_ = _an_strassenmitte(linie_, strassen_mitten, z)
+                linie_ = _bis_zur_sperre(linie_, enden_, z)
+                if len(linie_) < 2:
+                    continue
                 aus.append((v[1], linie_, None))
                 z["mitte"] += 1
         elif k[0] == "fuell":
