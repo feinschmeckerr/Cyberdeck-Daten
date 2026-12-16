@@ -6,7 +6,7 @@
 # Hochladen macht erst werkzeuge/release.sh (mit Rückfrage).
 #
 #   werkzeuge/daten-lauf.sh [--land berlin|alle|keine|<land,land>] [--app <pfad>] [--zweig <zweig>] [--ausgabe <ordner>]
-#                           [--welt] [--fahrplan] [--lod2] [--strassenraum] [--ohne-objektakte] [--behalten] [--nur-pruefen] [--trocken]
+#                           [--welt] [--fahrplan] [--lod2] [--strassenraum] [--ohne-objektakte] [--objektakte-schlank] [--behalten] [--nur-pruefen] [--trocken]
 #
 #   --land        Länder (Kennungen wie bei der Geofabrik, mit Komma), „alle“ oder „keine“ (nur Zusatzpakete);
 #                 ohne Angabe die erste Zeile von auftrag.txt
@@ -29,6 +29,8 @@
 #                 (WFS) und Zensus 2022, im Zwischenspeicher <ausgabe>/cache-objektakte; ~10 min Laufzeit, ~3,4 GB Arbeitsspeicher, 180 MB (gz ~53 MB)). Aus mit
 #                 --ohne-objektakte oder CYBERDECK_OBJEKTAKTE=0. Sind die Quellen nicht erreichbar, läuft der Lauf weiter (Warnung,
 #                 Paket ohne die Datei).
+#                 Schlanke Variante (gleicher Inhalt, ~81 statt ~180 MB, gz ~29 statt ~53 MB): --objektakte-schlank oder
+#                 CYBERDECK_OBJEKTAKTE_SCHLANK=1 (Standard bleibt die volle).
 #   --behalten    Arbeitsordner und Rohdaten nach dem Lauf nicht löschen
 #   --nur-pruefen nur Voraussetzungen, App-Repo, Netz und Tests prüfen – nichts laden, nichts bauen
 #   --trocken     nur zeigen, was laufen würde
@@ -54,7 +56,7 @@ VG250=${CYBERDECK_VG250:-https://daten.gdz.bkg.bund.de/produkte/vg/vg250_ebenen_
 PY=${PYTHON:-python3}
 
 LAND_WAHL=""; APP=${CYBERDECK_APP:-}; ZWEIG=""; AUSGABE=${CYBERDECK_AUSGABE:-$HOME/Cyberdeck-Daten-Lauf}
-WELT=0; FAHRPLAN=0; LOD2=0; STRASSENRAUM=${CYBERDECK_STRASSENRAUM:-1}; OBJEKTAKTE=${CYBERDECK_OBJEKTAKTE:-1}; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
+WELT=0; FAHRPLAN=0; LOD2=0; STRASSENRAUM=${CYBERDECK_STRASSENRAUM:-1}; OBJEKTAKTE=${CYBERDECK_OBJEKTAKTE:-1}; OBJEKTAKTE_SCHLANK=${CYBERDECK_OBJEKTAKTE_SCHLANK:-0}; BEHALTEN=0; NUR_PRUEFEN=0; TROCKEN=0
 
 hilfe() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
@@ -68,6 +70,7 @@ while [ $# -gt 0 ]; do
     --lod2) LOD2=1 ;;
     --strassenraum) STRASSENRAUM=1 ;;
     --ohne-objektakte) OBJEKTAKTE=0 ;;
+    --objektakte-schlank) OBJEKTAKTE_SCHLANK=1 ;;
     --behalten) BEHALTEN=1 ;;
     --nur-pruefen) NUR_PRUEFEN=1 ;;
     --trocken) TROCKEN=1 ;;
@@ -314,7 +317,7 @@ land_bauen() {
       sag "== Objektakte Berlin (objektakte.py)"
       lauf "$PY" "$WERKZEUGE/objektakte.py" "kartendaten/osm/$land-latest.osm.pbf" kartendaten/objektakte.sqlite \
         --zwischen "$AUSGABE/cache-objektakte" --gebaeude kartendaten/gebaeude.mbtiles \
-        --bericht "$AUSGABE/berichte/$land-objektakte.md" \
+        --bericht "$AUSGABE/berichte/$land-objektakte.md" $([ "$OBJEKTAKTE_SCHLANK" = 1 ] && echo --schlank) \
         || warnung "Objektakte Berlin nicht gebaut (Quellen nicht erreichbar?) – Paket ohne objektakte.sqlite"
     fi
   ) || fehler "$land: Erzeuger gescheitert"

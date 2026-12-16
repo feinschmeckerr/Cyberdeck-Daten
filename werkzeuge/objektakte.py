@@ -2,7 +2,7 @@
 
     python3 werkzeuge/objektakte.py <rohdaten.osm.pbf> <objektakte.sqlite> --zwischen <ordner> [--bericht <datei.md>]
                                     [--gebaeude <gebaeude.mbtiles>]
-                                    [--ausschnitt west,sued,ost,nord] [--ohne-netz]
+                                    [--ausschnitt west,sued,ost,nord] [--ohne-netz] [--schlank]
 
 Nur für Berlin (die Quellen gibt es nur dort). Aus
   ALKIS Berlin Gebäude (Funktion, Geschosse, Name, Bauweise, Adresse), Solarpotenzialanalyse (Hochhaus, Denkmal, Geschosse),
@@ -38,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # läuft auch mit python3 -I
 import objektakte_geo as geo
 import objektakte_osm as osm
+from objektakte_schlank import schlank_machen
 import objektakte_quellen as quellen
 from objektakte_geo import Raster, abstand_m, im_polygon_flach, zelle
 
@@ -784,7 +785,7 @@ def osm_holen(pbf, zwischen, log):
     return bauten, umfeld
 
 
-def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeude=None, log=print):
+def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeude=None, log=print, schlank=False):
     start = time.time()
     zwischen = Path(zwischen)
     zwischen.mkdir(parents=True, exist_ok=True)
@@ -1042,7 +1043,7 @@ def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeud
     anzahl = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in
               ("kataster", "kataster_teil", "zuordnung", "adresse", "denkmal", "einrichtung", "pv", "zensus_gitter", "eingang_klasse",
                "umfeld_objekt", "umfeld")}
-    info = {"fassung": str(FASSUNG), "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "land": "berlin", "quellen": Path(pbf).name,
+    info = {"fassung": str(FASSUNG), "variante": "voll", "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "land": "berlin", "quellen": Path(pbf).name,
             "zelle_grad": str(geo.ZELLE_GRAD), "lizenz": "siehe Tabelle quellen: Geoportal Berlin dl-de/zero-2.0; Zensus dl-de/by-2.0; "
             "OSM ODbL 1.0", "ausschnitt": json.dumps(ausschnitt) if ausschnitt else "", "dauer_s": str(round(time.time() - start)),
             "zeiten_s": json.dumps(zeiten), "zuordnung_arten": json.dumps({f"{a}/{z}": n for (a, z), n in zuordnungsarten.items()}),
@@ -1058,10 +1059,53 @@ def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeud
     ziel.replace(endgueltig)
     ziel = endgueltig
     schritt("schreiben", t)
+    if schlank:
+        # Schalter: gleicher Inhalt in kompakter Form (objektakte_schlank.py); Ansichten tragen die Namen der vollen Tabellen
+        voll = endgueltig.with_name(endgueltig.name + ".voll")
+        endgueltig.replace(voll)
+        info["groesse_voll_mb"] = round(voll.stat().st_size / 1048576, 1)
+        info["schlank_zeilen"] = json.dumps(schlank_machen(voll, endgueltig, log=log))
+        voll.unlink()
+        info["variante"] = "schlank"
     info["dauer_s"] = str(round(time.time() - start))
     if bericht:
         Path(bericht).write_text(bericht_text(ziel, info), encoding="utf-8")
     return info
+
+
+def akte_lesen(db, alkis):
+    """Alles, was die Akte für ein Haus zeigt, als Wörterbuch – dieselben Abfragen für die volle und die schlanke Datei
+    (die Tafel und der Vergleich beider Varianten nutzen das). Ohne den OSM-Teil der Akte (Kacheln der App)."""
+    db.row_factory = sqlite3.Row
+    try:
+        def zeilen(sql, *par):
+            return [dict(r) for r in db.execute(sql, par)]
+        k = zeilen("SELECT * FROM kataster WHERE alkis = ?", alkis)
+        if not k:
+            return None
+        k = k[0]
+        gid = k["gid"]
+        haus = {"kataster": k,
+                "funktion": zeilen("SELECT name, gruppe FROM funktionen WHERE gfk = ?", k["funktion"]),
+                "bauweise": zeilen("SELECT name FROM bauweisen WHERE baw = ?", k["bauweise"]),
+                "teile": zeilen("SELECT * FROM kataster_teil WHERE alkis = ? ORDER BY teil", alkis),
+                "adressen": zeilen("SELECT * FROM adresse WHERE alkis = ? ORDER BY strasse, hausnr", alkis),
+                "denkmale": zeilen("SELECT d.id, d.typ FROM denkmal_zu z JOIN denkmal d ON d.id = z.denkmal WHERE z.alkis = ? ORDER BY d.id", alkis),
+                "paare": zeilen("SELECT gid, guete FROM zuordnung WHERE alkis = ? ORDER BY gid", alkis),
+                "einrichtungen": zeilen("SELECT * FROM einrichtung WHERE alkis = ? OR gid = ? ORDER BY id", alkis, gid),
+                "pv": zeilen("SELECT * FROM pv WHERE alkis = ? OR gid = ? ORDER BY id", alkis, gid),
+                "umfeld": zeilen("""SELECT o.*, u.abstand, u.richtung FROM umfeld u JOIN umfeld_objekt o ON o.id = u.objekt
+                                    WHERE u.gid = ? ORDER BY o.art, u.abstand, o.id""", gid),
+                "eingaenge": zeilen("SELECT * FROM eingang_klasse WHERE gid = ? ORDER BY id", gid)}
+        # Gebiet: Zensus-Zelle (nie dem Haus zugeordnet) und U-Bahn-Zugänge in der Nähe
+        b, l = k["breite"], k["laenge"]
+        haus["zensus"] = zeilen("""SELECT * FROM zensus_gitter WHERE ABS(breite - ?) < 0.0006 AND ABS(laenge - ?) < 0.0009
+                                   ORDER BY (breite - ?) * (breite - ?) + (laenge - ?) * (laenge - ?) LIMIT 1""", b, l, b, b, l, l)
+        haus["u_bahn"] = zeilen("SELECT * FROM eingang_klasse WHERE klasse = 'u_bahn' AND ABS(breite - ?) < 0.0012 AND ABS(laenge - ?) < 0.002 "
+                                "ORDER BY id", b, l)
+        return haus
+    finally:
+        db.row_factory = None
 
 
 def abdeckung(db):
@@ -1080,7 +1124,8 @@ def abdeckung(db):
 def bericht_text(ziel, info):
     ab = json.loads(info["abdeckung"])
     zeilen = [f"# Objektakte Berlin – {info['erzeugt']}", "",
-              f"Größe: {Path(ziel).stat().st_size / 1e6:.1f} MB · Laufzeit {info['dauer_s']} s · Schritte {info['zeiten_s']}", ""]
+              f"Größe: {Path(ziel).stat().st_size / 1e6:.1f} MB"
+              + (f" (volle Variante {info['groesse_voll_mb']} MB)" if info.get("variante") == "schlank" else "") + f" · Laufzeit {info['dauer_s']} s · Schritte {info['zeiten_s']}", ""]
     for k, v in info.items():
         if k.startswith("anzahl_"):
             zeilen.append(f"- {k[7:]}: {v}")
@@ -1107,7 +1152,7 @@ def main():
         sys.exit(__doc__)
     ausschnitt = [float(x) for x in optionen["--ausschnitt"].split(",")] if "--ausschnitt" in optionen else None
     info = bauen(argumente[0], argumente[1], optionen["--zwischen"], ausschnitt, optionen.get("--bericht"),
-                 netz="--ohne-netz" not in optionen, gebaeude=optionen.get("--gebaeude"))
+                 netz="--ohne-netz" not in optionen, gebaeude=optionen.get("--gebaeude"), schlank="--schlank" in optionen)
     print(f"  Objektakte: {Path(argumente[1]).stat().st_size / 1e6:.1f} MB, {info['dauer_s']} s")
 
 

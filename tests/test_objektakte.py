@@ -21,6 +21,7 @@ import objektakte as oa  # noqa: E402
 import objektakte_geo as geo  # noqa: E402
 import objektakte_osm as osm  # noqa: E402
 import objektakte_quellen as quellen  # noqa: E402
+import objektakte_schlank as schlank  # noqa: E402
 import pruefen  # noqa: E402
 
 # Ein erfundener Block um (13,40; 52,50): Häuser als Rechtecke in Metern von diesem Punkt
@@ -329,36 +330,73 @@ class GanzerLauf(unittest.TestCase):
     def geom(self, polygon):
         return {"type": "MultiPolygon", "coordinates": [[[list(p) for p in ring] for ring in polygon]]}
 
-    def test_bauen_schreibt_gueltige_datei(self):
+    def daten(self, mehr=False):
+        """Schreibt erfundene Quellen in den Zwischenspeicher; gibt (bauten, umfeld) zurück. mehr: Schule, Klinik, Schuppen ohne Haus der App."""
         rathaus = rechteck(*ort(0, 0), *ort(100, 100))
         turm = rechteck(*ort(40, 40), *ort(60, 60))
         heim = rechteck(*ort(300, 0), *ort(350, 50))
+        schule = rechteck(*ort(400, 0), *ort(450, 50))
+        klinik = rechteck(*ort(500, 0), *ort(560, 60))
+        schuppen = rechteck(*ort(700, 0), *ort(705, 5))
+
         def alk(uuid, poly, art="AX_Gebaeude", **p):
             return {"type": "Feature", "geometry": self.geom(poly),
                     "properties": {"uuid": uuid, "bezeich": art, "shape_area": 100.0, **p}}
-        self.quelle("alkis", [
+        alkis = [
             alk("R", rathaus, gfk=3012, bezgfk="Rathaus", aog=4, aug=None, nam="Beispielrathaus", namlag="Beispielstraße 15", hnr="15"),
             alk("RT", turm, art="AX_Bauteil", bat=1300, bezbat="Hochhausgebäudeteil", aog=18),
-            alk("H", heim, gfk=3064, bezgfk="Obdachlosenheim", aog=2, namlag="Musterweg 3", hnr="3")])
+            alk("H", heim, gfk=3064, bezgfk="Obdachlosenheim", aog=2, namlag="Musterweg 3", hnr="3")]
+        if mehr:
+            alkis += [alk("S", schule, gfk=3021, bezgfk="Allgemein bildende Schule", aog=3, aug=1, namlag="Musterweg 5", hnr="5", baw=2100,
+                          bezbaw="Freistehend"),
+                      alk("K", klinik, gfk=3050, bezgfk="Krankenhaus", aog=6, namlag="Klinikweg 1, 2", hnr="1"),
+                      alk("X", schuppen, gfk=2463, bezgfk="Garage", aog=1, namlag="Beispielstraße 99", hnr="99")]
+        self.quelle("alkis", alkis)
         self.quelle("solar", [{"type": "Feature", "geometry": None, "properties": {
             "id": 1, "gebaeudepunkt_lon": str(ort(10, 10)[0]), "gebaeudepunkt_lat": str(ort(10, 10)[1]), "anzahl_obergeschosse": 4,
             "anzahl_untergeschosse": 0, "ist_hochhaus": False, "ist_denkmal": True, "denkmaltyp": "Baudenkmal",
             "gebaeudebezeichnung": "Beispielrathaus", "gebaeudefunktion_schluessel": 3012}}])
         self.quelle("hoehen", [{"type": "Feature", "geometry": None, "properties": {
             "gml_id": "R", "hoehe": 30.04, "geschosse": "4", "dachart_txt": "Flachdach", "grundrissaktualitaet": "2020-02-07"}}])
-        self.quelle("denkmale", [{"type": "Feature", "geometry": self.geom(rathaus), "properties": {"id": "09011264", "typ": "Baudenkmal"}}])
-        self.quelle("adressen", [self.punkt(ort(50, 10), hnr=15, hnr_zusatz=None, str_name="Beispielstraße", plz="12345", ort_name="Mitte",
-                                            qualitaet="Qualitaet A"),
-                                 self.punkt(ort(320, 20), hnr=3, hnr_zusatz=None, str_name="Musterweg", plz="12345", ort_name="Mitte",
-                                            qualitaet="Qualitaet A")])
-        self.quelle("schulen", [self.punkt(ort(320, 20), schulname="Beispielschule", traeger="oeffentlich", strasse="Musterweg", hausnr="3",
-                                           telefon="+49 30 1", email="info@beispielschule.example")])
+        if not mehr:
+            self.quelle("denkmale", [{"type": "Feature", "geometry": self.geom(rathaus), "properties": {"id": "09011264", "typ": "Baudenkmal"}}])
+        adressen = [self.punkt(ort(50, 10), hnr=15, hnr_zusatz=None, str_name="Beispielstraße", plz="12345", ort_name="Mitte",
+                               qualitaet="Qualitaet A"),
+                    self.punkt(ort(320, 20), hnr=3, hnr_zusatz=None, str_name="Musterweg", plz="12345", ort_name="Mitte",
+                               qualitaet="Qualitaet A")]
+        schulen = [self.punkt(ort(320, 20), schulname="Beispielschule", traeger="oeffentlich", strasse="Musterweg", hausnr="3",
+                              telefon="+49 30 1", email="info@beispielschule.example")]
+        if mehr:
+            adressen += [self.punkt(ort(420, 20), hnr=5, hnr_zusatz=None, str_name="Musterweg", plz="12345", ort_name="Neustadt", qualitaet="Qualitaet A"),
+                         self.punkt(ort(520, 20), hnr=1, hnr_zusatz=None, str_name="Klinikweg", plz="12346", ort_name="Neustadt", qualitaet="Qualitaet A"),
+                         self.punkt(ort(540, 20), hnr=2, hnr_zusatz=None, str_name="Klinikweg", plz="12346", ort_name="Neustadt", qualitaet="Qualitaet B"),
+                         self.punkt(ort(702, 2), hnr=99, hnr_zusatz=None, str_name="Beispielstraße", plz="12345", ort_name="Mitte", qualitaet="Qualitaet A")]
+            schulen.append(self.punkt(ort(420, 20), schulname="Zweite Beispielschule", traeger="oeffentlich", strasse="Musterweg", hausnr="5",
+                                      telefon="+49 30 2"))
+            self.quelle("krankenhaus_plan", [self.punkt(ort(520, 20), kkh_standort="Beispielklinik", kkh="Beispielträger", gc_strasse="Klinikweg",
+                                                        gc_haus="1", gc_plz="12346", betten_insgesamt="415")])
+            self.quelle("pv_oeh", [{"type": "Feature", "geometry": {"type": "MultiPoint", "coordinates": [list(ort(10, 20))]},
+                                    "properties": {"strasse_flur_lang": "Beispielstraße 15", "inst_leistung": 38.4, "inbetriebnahme": 2010,
+                                                   "name_liegenschaft": "Beispielrathaus", "nutzung_liegenschaft": "Rathaus",
+                                                   "institution": "Bezirksamt", "betriebsstatus": "In Betrieb", "plz": 12345}}])
+            self.quelle("denkmale", [{"type": "Feature", "geometry": self.geom(rathaus), "properties": {"id": "09011264", "typ": "Baudenkmal"}},
+                                     {"type": "Feature", "geometry": self.geom(schule), "properties": {"id": "09011292", "typ": "Baudenkmal"}},
+                                     {"type": "Feature", "geometry": self.geom(klinik), "properties": {"id": "09011079", "typ": "Ensemble"}},
+                                     {"type": "Feature", "geometry": self.geom(klinik), "properties": {"id": "09011080", "typ": "Baudenkmal"}}])
+        self.quelle("adressen", adressen)
+        self.quelle("schulen", schulen)
         self.quelle("unterkuenfte", [self.punkt(ort(10, 10), strasse="Beispielstraße", plaetze=50, betriebsart="GU")])
         bauten = [osm_haus(4001 * 4 + 1, rathaus), osm_haus(4005 * 4, heim)]
+        if mehr:
+            bauten += [osm_haus(4009 * 4, schule), osm_haus(4013 * 4, klinik)]
         umfeld = {"hydranten": [{"osm": 1, "art": "hydrant", "lon": ort(150, 50)[0], "lat": ort(150, 50)[1], "tags": {}}],
                   "einspeisung": [], "aufstell": [], "zufahrten": [], "sperren": [],
                   "eingaenge": [{"osm": 21, "lon": ort(0, 50)[0], "lat": ort(0, 50)[1], "tags": {"entrance": "main"}},
                                 {"osm": 22, "lon": ort(0, 60)[0], "lat": ort(0, 60)[1], "tags": {"entrance": "yes", "railway": "subway_entrance"}}]}
+        return bauten, umfeld
+
+    def test_bauen_schreibt_gueltige_datei(self):
+        bauten, umfeld = self.daten()
         pbf = self.ordner / "berlin-latest.osm.pbf"
         pbf.write_bytes(b"x")
         ziel = self.ordner / "objektakte.sqlite"
@@ -393,6 +431,77 @@ class GanzerLauf(unittest.TestCase):
         pruefen.datenbank(ziel, fehler, hinweise)
         self.assertEqual(fehler, [])
         self.assertEqual(hinweise, [])
+
+    def bauen_beide(self):
+        bauten, umfeld = self.daten(mehr=True)
+        pbf = self.ordner / "berlin-latest.osm.pbf"
+        pbf.write_bytes(b"x")
+        voll, duenn = self.ordner / "voll.sqlite", self.ordner / "schlank.sqlite"
+        with mock.patch.object(oa, "osm_holen", return_value=(bauten, umfeld)):
+            oa.bauen(pbf, voll, self.zw, netz=False, log=lambda *_a: None)
+            info = oa.bauen(pbf, duenn, self.zw, netz=False, log=lambda *_a: None, schlank=True)
+        return voll, duenn, info
+
+    def test_schlank_zeigt_dieselben_werte_wie_voll(self):
+        """Rathaus, Schule, Klinik: die Akte liest aus beiden Varianten dasselbe (gleiche Abfragen, siehe akte_lesen)."""
+        voll, duenn, info = self.bauen_beide()
+        self.assertEqual(info["variante"], "schlank")
+        self.assertFalse((self.ordner / "schlank.sqlite.voll").exists())
+        dv, ds = sqlite3.connect(voll), sqlite3.connect(duenn)
+        for alkis in ("R", "S", "K"):
+            a, b = oa.akte_lesen(dv, alkis), oa.akte_lesen(ds, alkis)
+            self.assertIsNotNone(a)
+            self.assertEqual(a, b, alkis)
+        r = oa.akte_lesen(ds, "R")
+        self.assertEqual(r["kataster"]["teile_og"], 18)
+        self.assertEqual(r["einrichtungen"], [])
+        self.assertEqual(len(r["pv"]), 1)
+        self.assertEqual([e["art"] for e in oa.akte_lesen(ds, "K")["einrichtungen"]], ["krankenhaus"])
+        self.assertEqual(oa.akte_lesen(ds, "K")["einrichtungen"][0]["plaetze"], 415)
+        self.assertEqual([d["id"] for d in oa.akte_lesen(ds, "K")["denkmale"]], ["09011079", "09011080"])
+        self.assertEqual(oa.akte_lesen(ds, "S")["kataster"]["lage"], "Musterweg 5")
+        self.assertEqual(oa.akte_lesen(ds, "K")["kataster"]["lage"], "Klinikweg 1, 2")        # nicht teilbar: ganzer Text
+        self.assertEqual(len(oa.akte_lesen(ds, "K")["adressen"]), 2)
+        self.assertEqual([a["strasse"] for a in oa.akte_lesen(ds, "S")["adressen"]], ["Musterweg"])  # aus lage gebildet
+        dv.close(), ds.close()
+
+    def test_schlank_alle_tabellen_gleich_nur_haeuser_ohne_haus_der_app_fehlen(self):
+        voll, duenn, _info = self.bauen_beide()
+        unterschiede = schlank.vergleichen(voll, duenn)
+        self.assertEqual({n: u for n, u in unterschiede.items() if u != (0, 0)}, {})
+        dv, ds = sqlite3.connect(voll), sqlite3.connect(duenn)
+        self.assertEqual(dv.execute("SELECT gid FROM kataster WHERE alkis = 'X'").fetchone(), (None,))   # Schuppen ohne Haus der App
+        self.assertIsNone(ds.execute("SELECT 1 FROM kataster WHERE alkis = 'X'").fetchone())
+        self.assertEqual(ds.execute("SELECT COUNT(*) FROM adresse WHERE strasse = 'Beispielstraße'").fetchone()[0],
+                         dv.execute("SELECT COUNT(*) FROM adresse a JOIN kataster k USING (alkis) WHERE k.gid IS NOT NULL "
+                                    "AND strasse = 'Beispielstraße'").fetchone()[0])
+        # Anschrift steckt nur einmal in der Datei: Rathaus und Schule stehen nicht in adresse_s, die Klinik (zwei Adressen) schon
+        self.assertEqual(ds.execute("SELECT COUNT(*) FROM adresse_s").fetchone()[0], 2)
+        self.assertEqual(ds.execute("SELECT COUNT(*) FROM zuordnung_s").fetchone()[0], 0)
+        self.assertEqual(ds.execute("PRAGMA page_size").fetchone()[0], 4096)
+        fehler, hinweise = [], []
+        pruefen.datenbank(duenn, fehler, hinweise)
+        self.assertEqual((fehler, hinweise), ([], []))
+        dv.close(), ds.close()
+
+    def test_vergleich_bemerkt_unterschiede(self):
+        voll, duenn, _info = self.bauen_beide()
+        ds = sqlite3.connect(duenn)
+        ds.execute("UPDATE kataster_s SET og = 99 WHERE alkis = 'R'")
+        ds.execute("UPDATE adresse_s SET hausnr = '7' WHERE k = (SELECT k FROM kataster_s WHERE alkis = 'K') AND n = 0")
+        ds.commit()
+        ds.close()
+        u = schlank.vergleichen(voll, duenn)
+        self.assertEqual(u["kataster"], (1, 1))
+        self.assertEqual(u["adresse"], (1, 1))
+        self.assertEqual(u["einrichtung"], (0, 0))
+
+    def test_lage_teilen(self):
+        self.assertEqual(schlank._teilen("Straße des 17. Juni 114"), ("Straße des 17. Juni", "114"))
+        self.assertEqual(schlank._teilen("Klinikweg 1, 2"), (None, "Klinikweg 1, 2"))
+        self.assertEqual(schlank._teilen("A 1; B 2"), (None, "A 1; B 2"))
+        self.assertEqual(schlank._teilen("Alt-Moabit"), (None, "Alt-Moabit"))
+        self.assertEqual(schlank._teilen(None), (None, None))
 
     def punkt(self, lonlat, **p):
         return {"type": "Feature", "geometry": {"type": "Point", "coordinates": list(lonlat)}, "properties": p}

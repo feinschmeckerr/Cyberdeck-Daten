@@ -194,6 +194,28 @@ umfeld(gid, objekt, abstand, richtung)  PK (gid, objekt)
 quellen(kennung PK, titel, dienst, lizenz, namensnennung, stand, anzahl), felder(tabelle, feld, quelle, beschreibung),
 info(schluessel, wert)
 ```
+**Schlanke Variante** (`--schlank` an objektakte.py, `--objektakte-schlank` bzw. `CYBERDECK_OBJEKTAKTE_SCHLANK=1` am Datenlauf;
+Standard bleibt vorerst die volle; `info.variante` = `voll` | `schlank`). Gleicher Inhalt für die Akte, Berlin (16.12.2026):
+volle Datei 180,3 MB (gz 53,0 MB), schlank 81,0 MB (gz 28,8 MB), 17 s Umbau aus der vollen Datei. Die schlanke Datei trägt die
+Namen und Spalten der vollen als Ansichten (VIEW) über kompakt gespeicherten Tabellen (`kataster_s`, `kataster_z`, `kataster_teil_s`,
+`zuordnung_s`, `adresse_s`, `denkmal_zu_s`, `eingang_klasse_s`, `zensus_gitter_s`, Wortliste `wort`) – Abfragen der App bleiben gleich;
+`werkzeuge/objektakte_schlank.py` → `vergleichen()` prüft jede Tabelle in beide Richtungen (Berlin: alle 0 Unterschiede), die Tests
+vergleichen Rathaus, Schule und Klinik (`akte_lesen`). Was wegfällt oder sich ändert:
+- kataster: nur Häuser mit Haus der App (`gid`): 458 236 statt 543 978 Zeilen (ALKIS-Nebengebäude ohne OSM-Gegenstück entfallen, mit
+  ihren Adressen/Bauteilen/Denkmal-Zuordnungen: 2 526 Adressen, 314 Bauteile; 54 Einrichtungen verlieren nur den alkis-Verweis);
+  Schlüssel der Nebentabellen ist die laufende Nummer `k` statt der ALKIS-Kennung (die steht weiter in kataster.alkis, ohne Index – Suche
+  nach alkis ist ein Durchlauf, nach gid/zelle indiziert). Koordinaten in 1e-7° (ganze Zahl, verlustfrei bei den vorhandenen 7
+  Stellen), Fläche/Höhe in Zehnteln (verlustfrei), Datum als Tage, unterirdisch/Hochhausteil/Hochhaus/Denkmal als 2-Bit-Felder in
+  einem Byte (NULL bleibt NULL), Dachart/Straße/Ortsteil/Qualität/Denkmaltyp über `wort`; Name, Denkmaltyp, Teile nur in `kataster_z`
+  (115 k Zeilen).
+- adresse: von 372 993 Zeilen entfallen 270 283, weil das Haus genau diese eine Anschrift hat und sie schon in `kataster.lage` steht
+  (Postleitzahl, Ortsteil, Qualität liegen im Kataster-Satz; die Ansicht bildet die Zeile daraus), und 2 526 gehören zu entfallenen
+  Häusern; 100 184 Zeilen bleiben in `adresse_s` (Häuser mit mehreren Anschriften oder abweichender Schreibweise).
+- zuordnung: nur die 16 334 Paare, die nicht schon `kataster.gid` sind; die Ansicht fügt die 458 236 besten Paare hinzu.
+- eingang_klasse (Klasse/Grund/Lage über `wort`, Abstand in Zehnteln, Koordinaten ganzzahlig), zensus_gitter (Gitter-Kennung als eine
+  ganze Zahl, Koordinaten ganzzahlig), denkmal_zu (ganze Zahl), kataster_teil (k, Wortliste).
+- umfeld: unverändert (schon ganze Zahlen, `WITHOUT ROWID`); Richtung in Schritten zu runden spart < 0,4 MB und wurde nicht gemacht.
+- Seitengröße: 4096 (8192 spart 0,3 MB roh, kostet 0,35 MB gepackt; 1024 und 16384 sind größer).
 - `zelle` wie bei eingaenge/objekt: `Int(breite/0.005)*100000 + Int(laenge/0.005)`.
 - **Widersprüche** bleiben getrennt mit Quelle: Geschosse `og`/`ug` (ALKIS) · `teile_og`/`teile_ug` (ALKIS-Bauteile) ·
   `sol_og`/`sol_ug` (Solarpotenzial) · `hoehe_geschosse` (Gebäudehöhen) · OSM-`l`/`u` aus gebaeude.mbtiles. Nichts wird gemittelt.
