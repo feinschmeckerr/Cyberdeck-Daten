@@ -1566,6 +1566,12 @@ class GabelPruefung(unittest.TestCase):
         aus = [self.band((-10, 0), (5, 0), 8.0), self.band((5, 0), (30, 0), 10.0), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None)]
         self.assertEqual(self.pruefen(aus), {1: "stufe"})
 
+    def test_dicht_an_der_doppellinie_und_knick_fallen_durch(self):
+        doppel = ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None)
+        self.assertEqual(self.pruefen([self.band(), doppel, ("leit", self.ll([(0, 0.8), (14, 0.9)]), None)]), {1: "gedraengt"})
+        self.assertEqual(self.pruefen([self.band(), doppel, ("leit", self.ll([(-5, 3), (5, 3), (9, 5.8), (13, 8.6)]), None)]), {1: "knick"})
+        self.assertEqual(self.pruefen([self.band(), doppel, ("leit", self.ll([(-5, 3), (5, 3), (9, 3.5), (14, 4)]), None)]), {})
+
     def test_stufe_an_einer_kreuzung_ist_erlaubt(self):
         aus = [self.band((-10, 0), (5, 0), 8.0), self.band((5, 0), (30, 0), 10.0), ("mitte-voll", self.ll([(0, 0.15), (14, 0.15)]), None)]
         self.assertNotEqual(self.pruefen(aus, kreuzungen=[(5, 0, 6)]).get(1), "stufe")

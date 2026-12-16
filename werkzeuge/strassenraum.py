@@ -1668,12 +1668,14 @@ GABEL_PRUEF_R_M = 45.0       # Umkreis um den Gabelknoten, in dem geprüft wird
 GABEL_ZELLE_M = 0.1          # Rasterzelle der Lückenprüfung
 GABEL_LUECKE_M2 = 0.15       # so viel unbedeckte Fläche in der Fläche zwischen den Ästen gilt als dunkle Lücke
 GABEL_INSEL_ENDE_PUNKTE = 3  # die letzten 3 m der Doppellinie dürfen an eine Mittelinsel stoßen (dort beginnt die bauliche Trennung)
+GABEL_GEDRAENGT_M = 1.0      # andere Längslinien liegen mindestens so weit von der Doppellinie entfernt (sonst wirkt es durcheinander)
+GABEL_KNICK_GRAD = 30.0      # eine Längslinie knickt im Umfeld der Gabelung nirgends stärker ab (Strecken ab 1 m)
 GABEL_NAHT_LAENGE_M = 1.6    # so lange Naht ohne Überlappung zwischen zwei Flächen (Haarlinie in der Darstellung) im Umfeld der Gabelung
 GABEL_KREUZUNG_PUFFER_M = 3.0   # die Kreuzungsfläche reicht so weit über die halbe Breite hinaus (Fächer, Keile)
 GABEL_STUFE_M = 0.5          # größere Stufe in der Außenkante zwischen zwei aneinanderstoßenden Bändern
 GABEL_SCHRAEG_GRAD = 20.0    # Längslinien weichen höchstens so weit von der Achse des Bands ab, in dem sie liegen
 GABEL_LAENGS = ("leit", "mitte", "mitte-voll", "rad")
-GABEL_REGELN = ("kreuzung", "kreuzungsflaeche", "insel", "ausserhalb", "luecke", "naht", "stufe", "schraeg")
+GABEL_REGELN = ("kreuzung", "kreuzungsflaeche", "insel", "ausserhalb", "luecke", "naht", "stufe", "schraeg", "gedraengt", "knick")
 
 
 _BEFUND = {}                 # Hilfe zur Fehlersuche: Knoten → (Regel, Einzelheiten) der letzten Prüfung
@@ -1994,6 +1996,28 @@ def gabel_pruefen(aus, gabel_info, orte, kreuzungen, insel_sperre):
                                     ok = True
                     if umfasst and not ok:
                         regel = "schraeg"
+                        break
+                if regel:
+                    break
+        # 7. andere Längslinien nicht dicht an der Doppellinie, 8. keine Längslinie mit Knick im Umfeld
+        if not regel and doppel:
+            eigene = [q for l in doppel for q in l]
+            for kind, q in lang:
+                if kind == "mitte-voll" or any(math.hypot(a[0] - b[0], a[1] - b[1]) < 0.4 for a in q for b in eigene[:3] + eigene[len(eigene) // 2:len(eigene) // 2 + 3]):
+                    continue
+                dq = _dicht(q, 0.5)
+                if sum(1 for a in dq if any(math.hypot(a[0] - b[0], a[1] - b[1]) < GABEL_GEDRAENGT_M for b in eigene)) >= 2:
+                    regel = "gedraengt"
+                    break
+        if not regel:
+            for kind, q in lang:
+                if math.hypot(*q[len(q) // 2]) > nah_m:
+                    continue
+                for u in range(1, len(q) - 1):
+                    d1, d2 = _unit((q[u][0] - q[u - 1][0], q[u][1] - q[u - 1][1])), _unit((q[u + 1][0] - q[u][0], q[u + 1][1] - q[u][1]))
+                    if d1 and d2 and math.hypot(q[u][0] - q[u - 1][0], q[u][1] - q[u - 1][1]) >= 1.0 and math.hypot(q[u + 1][0] - q[u][0], q[u + 1][1] - q[u][1]) >= 1.0 \
+                            and d1[0] * d2[0] + d1[1] * d2[1] < math.cos(math.radians(GABEL_KNICK_GRAD)):
+                        regel = "knick"
                         break
                 if regel:
                     break
