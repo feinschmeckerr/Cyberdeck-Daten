@@ -9,6 +9,8 @@ Außerdem der Fahrplan Berlin/Brandenburg als Paket `oepnv` (VBB-GTFS umgewandel
 Für die Objektakte je Land zusätzlich `geschosse.sqlite`, `eingaenge.sqlite` und `objekt.sqlite` (Feuerwehr-Einspeisung,
 Durchfahrten mit Höhe, Tiefgaragen, Rettungspunkte …), die 3D-Gebäude mit Feature-ID; für Berlin und Brandenburg die
 Zusatzpakete `lod2-berlin` und `lod2-brandenburg` (vereinfachte 3D-Dächer, nur auf Wunsch). Format: `docs/pakete-format.md`.
+Nur für Berlin kommt `objektakte.sqlite` dazu (W111, öffentliche Gebäude- und Umfelddaten je Haus aus ALKIS, Umweltatlas, Einrichtungsdiensten,
+Zensus 2022 und OSM; `werkzeuge/objektakte.py`, Quellen und Lizenzen in der Tabelle `quellen`).
 
 - **Ablage:** je Lauf ein Release `daten-JJJJ-MM-TT-N`. Jede Datei einzeln gzip-gepackt (`<land>--<pfad>.gz`, über
   1,9 GB in Teile), dazu je Paket ein Manifest `<land>.json` und das Verzeichnis `pakete.json` mit Größen und sha256.

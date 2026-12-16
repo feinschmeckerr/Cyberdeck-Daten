@@ -1,6 +1,6 @@
 """Prüft die fertigen Dateien eines Landes vor dem Packen (daten-lauf.sh): jede SQLite/MBTiles-Datei lesbar und heil
 (PRAGMA quick_check), nicht leer, die Fassungen wie erwartet (merkmale 2 mit Bahnhof-Angaben, gebaeude 4 mit
-Gebäudeteilen, strassenraum 2 mit Übergängen), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
+Gebäudeteilen, strassenraum 2 mit Übergängen, objektakte 1 nur in Berlin), das Straßennetz vollständig (info.json und gleich lange Kantenspalten).
 
     python3 werkzeuge/pruefen.py <ordner mit den Ergebnissen eines Landes>
 
@@ -15,7 +15,9 @@ from pathlib import Path
 SPERRE_HOECHST = 2  # kanten_sperre.u1: Poller
 PFLICHT = ("suchindex.sqlite", "suchwoerter.sqlite", "merkmale.sqlite", "gebaeude.mbtiles", "strassennetz")
 FASSUNG = {"merkmale.sqlite": 2, "gebaeude.mbtiles": 4, "strassenraum.mbtiles": 2, "strassenrand.mbtiles": 1,
-           "baeume.mbtiles": 1}
+           "baeume.mbtiles": 1, "objektakte.sqlite": 1}
+# Tabellen von objektakte.sqlite (nur Berlin), die nicht leer sein dürfen
+OBJEKTAKTE_TABELLEN = ("kataster", "einrichtung", "quellen", "funktionen", "eingang_klasse", "umfeld_objekt")
 # Zusätze mit Kacheln und ihren Ebenen (W12 Straßenrand, W58 Bäume)
 ZUSATZ_EBENEN = {"strassenrand.mbtiles": {"rand", "zeichen"}, "baeume.mbtiles": {"baeume"}}
 
@@ -66,6 +68,13 @@ def datenbank(pfad, fehler, hinweise):
                 ebenen = set()
             if not ZUSATZ_EBENEN[pfad.name] <= ebenen:
                 fehler.append(f"{pfad.name}: Ebenen {sorted(ebenen)} statt {', '.join(sorted(ZUSATZ_EBENEN[pfad.name]))}")
+        if pfad.name == "objektakte.sqlite":
+            for tabelle in OBJEKTAKTE_TABELLEN:
+                try:
+                    if not db.execute(f"SELECT 1 FROM {tabelle} LIMIT 1").fetchone():
+                        fehler.append(f"objektakte.sqlite: Tabelle {tabelle} ist leer")
+                except sqlite3.Error:
+                    fehler.append(f"objektakte.sqlite: Tabelle {tabelle} fehlt")
         if pfad.name == "merkmale.sqlite" and not db.execute("SELECT 1 FROM merkmale LIMIT 1").fetchone():
             fehler.append("merkmale.sqlite: keine Merkmale")
         db.close()

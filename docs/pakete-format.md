@@ -22,6 +22,7 @@ stehen in `laender` mit `art`, `fuer`, `optional` und `lizenz`; sie werden nur a
    "strassenraum": {"name": "Straßenraum", "fassung": 1, "inhalt": "Übergänge (Zebra, Ampel) und Verkehrsinseln, Zoom 16–17", "nur": ["berlin"]},
    "strassenrand": {"name": "Straßenrand", "fassung": 1, "inhalt": "Halte- und Parkverbote, Ladezonen je Straßenseite …, Zoom 16"},
    "baeume":    {"name": "Bäume", "fassung": 1, "inhalt": "Einzelbäume und Baumreihen mit Krone und Laubart, Zoom 15–16"},
+   "objektakte": {"name": "Objektakte öffentlich", "fassung": 1, "inhalt": "Kataster je Haus, Einrichtungen, Photovoltaik, Zensus-Gitter, Eingangsklassen, Feuerwehrbezug", "nur": ["berlin"]},
    "lod2":      {"name": "3D-Dächer (LoD2)", "fassung": 2, "inhalt": "Höfe richtig zerlegt", "optional": true, "nur": ["berlin", "brandenburg"]},
    "suchindex": {...}, "suchwoerter": {...}, "strassennetz": {...}, "grenzen": {...},
    "oepnv": {...}, "welt": {...}, "welt-osm": {...}
@@ -154,6 +155,75 @@ Bisher: `id, breite, laenge, art, name, ref, rollstuhl, tuer, zugang, zelle`. Ne
 
 ### geschosse.sqlite (unverändert, neu im Länderpaket)
 `geschosse(id, breite, laenge, geschosse, dach, unter, art, baujahr, zelle)` – wie am Pi.
+
+### objektakte.sqlite (Fassung 1; info `fassung`=1, W111 Paket O-Daten – nur Berlin)
+Öffentliche Gebäude- und Umfelddaten für die Objektakte der App (`werkzeuge/objektakte.py`, in `daten-lauf.sh` für Berlin
+standardmäßig an, `--ohne-objektakte` bzw. `CYBERDECK_OBJEKTAKTE=0` schaltet ab). Andere Länder bekommen die Datei nicht
+(die Quellen gibt es nur für Berlin); ältere Apps übergehen sie. Lizenz und Namensnennung je Quelle: Tabelle `quellen`
+(Geoportal Berlin dl-de/zero-2.0; Zensus 2022 dl-de/by-2-0 mit Namensnennung; OSM ODbL), dazu die Quellenliste
+`pakete.json` → `lizenz`. Beschreibung der Felder und ihrer Quelle: Tabelle `felder`. Stand je Quelle: `quellen.stand`.
+
+**Schlüssel zum Haus der App.** `gid` ist die Feature-ID aus gebaeude.mbtiles (OSM-Kennung × 4, + 1 bei Relation; Hauptgebäude
+building=*). Die Verknüpfung läuft über die Geometrie: ALKIS-Gebäude und OSM-Haus bilden ein Paar, wenn der „Innenpunkt“
+(liegt sicher im Umriss) des einen im Umriss des anderen liegt – `guete` 2 gegenseitig (gleiches Haus), 1 einseitig (Block
+gegen Einzelhaus, Anbau). `zuordnung` hat alle Paare, `kataster.gid` das beste. Hat ein Haus Gebäudeteile (Bit 1), löst die App
+über das Feld `eltern` auf das Hauptgebäude auf. Probe gegen die Kacheln (info `probe_gebaeude_mbtiles`): Anteil der
+zugeordneten Häuser, die die App direkt oder über `eltern` kennt.
+
+```
+kataster(alkis PK, gid, guete, breite, laenge, zelle, flaeche_qm, funktion, name, bauweise, unterirdisch, lage,
+         og, ug,                       -- ALKIS: Geschosse des Gebäudes
+         teile_og, teile_ug, hochhausteil,   -- größter Wert unter den ALKIS-Bauteilen (Turm!), Hochhaus-Bauteil 0/1
+         sol_og, sol_ug, hochhaus, denkmal, denkmaltyp, sol_name, sol_funktion,   -- Solarpotenzialanalyse (Umweltatlas)
+         hoehe_m, hoehe_geschosse, dachart, hoehe_stand,   -- Gebäudehöhen 2022 (Laserscan)
+         anschriften)
+kataster_teil(teil PK, alkis, art, art_name, og, ug, hoehe_m, hoehe_geschosse, breite, laenge, flaeche_qm)  -- Bauteile, die höher/tiefer sind
+zuordnung(alkis, gid, guete)  PK (gid, alkis)
+adresse(alkis, strasse, hausnr, plz, ortsteil, qualitaet)     -- amtliche Hauskoordinaten im Umriss; bei Obdachlosenheimen keine
+denkmal(id PK, typ), denkmal_zu(alkis, denkmal)               -- Link: https://denkmaldatenbank.berlin.de/daobj.php?obj_dok_nr=<id>
+funktionen(gfk PK, name, gruppe), bauweisen(baw PK, name)
+einrichtung(id, art, name, traeger, plaetze, plaetze_art, strasse, hausnr, plz, ortsteil, bezirk, telefon, email, web,
+            breite, laenge, zelle, gid, alkis, zuordnung, details JSON, quelle)
+pv(id, leistung_kwp, jahr, module, ausrichtung, nutzung, liegenschaft, institution, strasse, plz, breite, laenge, zelle, gid,
+   alkis, zuordnung, quelle)
+zensus_gitter(gitter PK, breite, laenge, zelle, einwohner, gebaeude, bj_1859 … bj_2010, heiz_gebaeude, heiz_fern, heiz_etage,
+              heiz_block, heiz_zentral, heiz_ofen, heiz_keine)
+eingang_klasse(id PK = OSM-Knoten, klasse, grund, lage, abstand_wand_m, gid, breite, laenge, name, ref)
+umfeld_objekt(id PK, art, osm, ref, name, breite, laenge, zelle, hoehe_max, breite_max, sperre, details JSON, form JSON)
+umfeld(gid, objekt, abstand, richtung)  PK (gid, objekt)
+quellen(kennung PK, titel, dienst, lizenz, namensnennung, stand, anzahl), felder(tabelle, feld, quelle, beschreibung),
+info(schluessel, wert)
+```
+- `zelle` wie bei eingaenge/objekt: `Int(breite/0.005)*100000 + Int(laenge/0.005)`.
+- **Widersprüche** bleiben getrennt mit Quelle: Geschosse `og`/`ug` (ALKIS) · `teile_og`/`teile_ug` (ALKIS-Bauteile) ·
+  `sol_og`/`sol_ug` (Solarpotenzial) · `hoehe_geschosse` (Gebäudehöhen) · OSM-`l`/`u` aus gebaeude.mbtiles. Nichts wird gemittelt.
+  Beispiel Rotes Rathaus: ALKIS Haupthaus 4, Bauteil „Hochhausgebäudeteil“ 18, OSM-Turm 9.
+- `funktion` = ALKIS-Gebäudefunktion (gfk); `funktionen.gruppe` ordnet sie, wo die App etwas damit anfängt: schule, hochschule,
+  kita, krankenhaus, pflege, polizei, feuerwehr, botschaft, religion, unterkunft (Obdachlosenheim), kaserne, bunker,
+  justizvollzug, bahnhof, flughafen, parken, rathaus.
+- `einrichtung.art`: schule · kita · krankenhaus · pflege (details.typ: vollstationaer, tagespflege, kurzzeitpflege, hospiz) ·
+  unterkunft · feuerwehr · apotheke · bimschg. `plaetze` mit `plaetze_art` (Plätze, Betten, „Plätze (Maximalbelegung)“).
+  `zuordnung`: punkt (Punkt im Umriss), adresse (Anschrift am Haus in 250 m), nah (nächstes Haus bis 25 m), keine, strasse
+  (Unterkünfte). Kontakt (telefon, email, web) nur von Einrichtungen (Schule, Kita, Feuerwehr), nie von Privatpersonen.
+- **Datenschutz (Entscheidungen der Nutzerin zu W111):** Unterkünfte für Geflüchtete nur mit Straße und grober Lage (Zellmitte
+  ~220 × 130 m, `hausnr` leer, nie einem Haus zugeordnet); Photovoltaik nur Anlagen der öffentlichen Hand sowie ab 30 kW in
+  öffentlichen Gebäuden, Gewerbe und Industrie, ohne Betreiber (das Feld wird nicht abgerufen), Haushalte nie; Zensus nur als
+  100-m-Gitter, nie einem Haus zugeordnet (`zensus_gitter` hat keine `gid`; die App findet die Zelle über Lage und `zelle`); bei
+  Obdachlosenheimen (gfk 3064) keine Hausnummer und keine Adressen.
+- **Zensus:** Einwohner, Gebäude nach Baujahresklasse (Anzahl Gebäude), Gebäude mit Wohnraum nach überwiegender Heizungsart. „–“
+  der Quelle = genau null oder auf null geändert (hier 0). Werte sind durch das Geheimhaltungsverfahren (Cell-Key-Methode)
+  verändert, Zellen ohne Wohnungen fehlen; Lage `breite`/`laenge` = Zellmitte.
+- **Eingangsklassen** (`eingang_klasse.id` = OSM-Knoten wie `eingaenge.id`; zusätzlich Knoten mit nur `railway=subway_entrance`):
+  `tuer` (Tür am Haus: an der Wand ≤ 2,5 m oder ≤ 6 m daneben), `u_bahn` (railway=subway_entrance/train_station_entrance,
+  subway/train=yes – Zugang zum Bahnhof, kein Hauseingang; „Rotes Rathaus A/B/C“), `notausgang` (entrance=emergency), `ausgang`
+  (entrance=exit), `adresspunkt` (Knoten im Haus ohne Wand, mit Hausnummer), `innen` (im Haus ohne Wand: Raumtür),
+  `ohne_haus` (weiter als 6 m von jedem Haus). `lage`: an_wand, frei, innen, fern. Die Akte zeigt nur `tuer` als Zugang.
+- **Feuerwehrbezug** (`umfeld`, nur Häuser ≥ 40 m² und keine Garagen/Schuppen o. Ä.): je Haus die nächsten Hydranten (3, bis 200 m),
+  Löschteich/Saugstelle/Löschbehälter (1, bis 400 m), Einspeisungen (2, bis 80 m), Aufstellflächen (1, bis 200 m), Zufahrten
+  (2, bis 100 m) mit `abstand` (m, Umriss → Objekt) und `richtung` (Grad, 0 = Nord, von der Hausmitte). `umfeld_objekt.art`:
+  hydrant, loeschwasser, einspeisung, aufstellflaeche, zufahrt; Zufahrt trägt `hoehe_max`/`breite_max` (aus maxheight/maxwidth),
+  `sperre` (Poller, Tor, Schranke nahe der Zufahrt), `form` (Linie). Hydrant-`details`: Typ, Durchmesser, Lage; Durchfluss und
+  Druck sind in OSM fast nie eingetragen. Nicht eingetragen heißt nicht: nicht vorhanden.
 
 ### lod2.sqlite (Zusatzpaket lod2-<land>, Fassung 2; Blob-Format 1)
 ```
