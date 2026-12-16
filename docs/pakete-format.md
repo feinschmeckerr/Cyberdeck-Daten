@@ -158,9 +158,9 @@ Bisher: `id, breite, laenge, art, name, ref, rollstuhl, tuer, zugang, zelle`. Ne
 
 ### objektakte.sqlite (Fassung 1; info `fassung`=1, W111 Paket O-Daten – nur Berlin)
 Öffentliche Gebäude- und Umfelddaten für die Objektakte der App (`werkzeuge/objektakte.py`, in `daten-lauf.sh` für Berlin
-standardmäßig an, `--ohne-objektakte` bzw. `CYBERDECK_OBJEKTAKTE=0` schaltet ab). Andere Länder bekommen die Datei nicht
+standardmäßig an und standardmäßig schlank (siehe unten), `--ohne-objektakte` bzw. `CYBERDECK_OBJEKTAKTE=0` schaltet ab). Andere Länder bekommen die Datei nicht
 (die Quellen gibt es nur für Berlin); ältere Apps übergehen sie. Lizenz und Namensnennung je Quelle: Tabelle `quellen`
-(Geoportal Berlin dl-de/zero-2.0; Zensus 2022 dl-de/by-2-0 mit Namensnennung; OSM ODbL). Größe Berlin (16.12.2026): 180 MB, gepackt (gz) 53 MB, Lauf ~5–10 min, 3,4 GB Arbeitsspeicher; `quellen.stand` ist der Abrufstag, dazu die Quellenliste
+(Geoportal Berlin dl-de/zero-2.0; Zensus 2022 dl-de/by-2-0 mit Namensnennung; OSM ODbL). Größe Berlin (16.12.2026): schlank 81 MB, gepackt (gz) 29 MB (voll 180 MB / 53 MB), Lauf ~5–10 min, 3,4 GB Arbeitsspeicher; `quellen.stand` ist der Abrufstag, dazu die Quellenliste
 `pakete.json` → `lizenz`. Beschreibung der Felder und ihrer Quelle: Tabelle `felder`. Stand je Quelle: `quellen.stand`.
 
 **Schlüssel zum Haus der App.** `gid` ist die Feature-ID aus gebaeude.mbtiles (OSM-Kennung × 4, + 1 bei Relation; Hauptgebäude
@@ -194,8 +194,8 @@ umfeld(gid, objekt, abstand, richtung)  PK (gid, objekt)
 quellen(kennung PK, titel, dienst, lizenz, namensnennung, stand, anzahl), felder(tabelle, feld, quelle, beschreibung),
 info(schluessel, wert)
 ```
-**Schlanke Variante** (`--schlank` an objektakte.py, `--objektakte-schlank` bzw. `CYBERDECK_OBJEKTAKTE_SCHLANK=1` am Datenlauf;
-Standard bleibt vorerst die volle; `info.variante` = `voll` | `schlank`). Gleicher Inhalt für die Akte, Berlin (16.12.2026):
+**Schlanke Variante (Standard seit 16.12.2026; `--voll` an objektakte.py, `--objektakte-voll` bzw. `CYBERDECK_OBJEKTAKTE_SCHLANK=0` am
+Datenlauf schreibt die volle; `info.variante` = `voll` | `schlank`).** Gleicher Inhalt für die Akte, Berlin (16.12.2026):
 volle Datei 180,3 MB (gz 53,0 MB), schlank 81,0 MB (gz 28,8 MB), 17 s Umbau aus der vollen Datei. Die schlanke Datei trägt die
 Namen und Spalten der vollen als Ansichten (VIEW) über kompakt gespeicherten Tabellen (`kataster_s`, `kataster_z`, `kataster_teil_s`,
 `zuordnung_s`, `adresse_s`, `denkmal_zu_s`, `eingang_klasse_s`, `zensus_gitter_s`, Wortliste `wort`) – Abfragen der App bleiben gleich;
@@ -204,7 +204,7 @@ vergleichen Rathaus, Schule und Klinik (`akte_lesen`). Was wegfällt oder sich �
 - kataster: nur Häuser mit Haus der App (`gid`): 458 236 statt 543 978 Zeilen (ALKIS-Nebengebäude ohne OSM-Gegenstück entfallen, mit
   ihren Adressen/Bauteilen/Denkmal-Zuordnungen: 2 526 Adressen, 314 Bauteile; 54 Einrichtungen verlieren nur den alkis-Verweis);
   Schlüssel der Nebentabellen ist die laufende Nummer `k` statt der ALKIS-Kennung (die steht weiter in kataster.alkis, ohne Index – Suche
-  nach alkis ist ein Durchlauf, nach gid/zelle indiziert). Koordinaten in 1e-7° (ganze Zahl, verlustfrei bei den vorhandenen 7
+  nach alkis ist ein Durchlauf, nach gid/zelle indiziert, ein Index auf alkis ist nicht nötig, die App sucht nach gid und zelle). Koordinaten in 1e-7° (ganze Zahl, verlustfrei bei den vorhandenen 7
   Stellen), Fläche/Höhe in Zehnteln (verlustfrei), Datum als Tage, unterirdisch/Hochhausteil/Hochhaus/Denkmal als 2-Bit-Felder in
   einem Byte (NULL bleibt NULL), Dachart/Straße/Ortsteil/Qualität/Denkmaltyp über `wort`; Name, Denkmaltyp, Teile nur in `kataster_z`
   (115 k Zeilen).

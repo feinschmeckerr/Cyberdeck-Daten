@@ -2,9 +2,10 @@
 
     python3 werkzeuge/objektakte.py <rohdaten.osm.pbf> <objektakte.sqlite> --zwischen <ordner> [--bericht <datei.md>]
                                     [--gebaeude <gebaeude.mbtiles>]
-                                    [--ausschnitt west,sued,ost,nord] [--ohne-netz] [--schlank]
+                                    [--ausschnitt west,sued,ost,nord] [--ohne-netz] [--voll]
 
-Nur für Berlin (die Quellen gibt es nur dort). Aus
+Nur für Berlin (die Quellen gibt es nur dort). Standard ist die schlanke Datei (objektakte_schlank.py, ~81 statt ~180 MB, gleicher
+Inhalt für die App; --voll schreibt die volle). Aus
   ALKIS Berlin Gebäude (Funktion, Geschosse, Name, Bauweise, Adresse), Solarpotenzialanalyse (Hochhaus, Denkmal, Geschosse),
   Gebäudehöhen 2022 (Höhe, Geschosse), Denkmalliste (Kennzeichen), Adressen Berlin, Einrichtungen (Schulen, Kitas, Krankenhäuser,
   Pflege, Unterkünfte – nur Straße –, Feuerwehr, Apotheken, BImSchG-Anlagen), Photovoltaik (öffentlich/Gewerbe ab 30 kW),
@@ -785,7 +786,7 @@ def osm_holen(pbf, zwischen, log):
     return bauten, umfeld
 
 
-def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeude=None, log=print, schlank=False):
+def bauen(pbf, ziel, zwischen, ausschnitt=None, bericht=None, netz=True, gebaeude=None, log=print, schlank=True):
     start = time.time()
     zwischen = Path(zwischen)
     zwischen.mkdir(parents=True, exist_ok=True)
@@ -1126,6 +1127,9 @@ def bericht_text(ziel, info):
     zeilen = [f"# Objektakte Berlin – {info['erzeugt']}", "",
               f"Größe: {Path(ziel).stat().st_size / 1e6:.1f} MB"
               + (f" (volle Variante {info['groesse_voll_mb']} MB)" if info.get("variante") == "schlank" else "") + f" · Laufzeit {info['dauer_s']} s · Schritte {info['zeiten_s']}", ""]
+    if info.get("variante") == "schlank":
+        zeilen += ["Zeilen und Abdeckung unten gelten für die volle Variante vor dem Verkleinern (in der schlanken Datei fehlen Häuser ohne "
+                   "Haus der App, siehe docs/pakete-format.md).", ""]
     for k, v in info.items():
         if k.startswith("anzahl_"):
             zeilen.append(f"- {k[7:]}: {v}")
@@ -1152,7 +1156,7 @@ def main():
         sys.exit(__doc__)
     ausschnitt = [float(x) for x in optionen["--ausschnitt"].split(",")] if "--ausschnitt" in optionen else None
     info = bauen(argumente[0], argumente[1], optionen["--zwischen"], ausschnitt, optionen.get("--bericht"),
-                 netz="--ohne-netz" not in optionen, gebaeude=optionen.get("--gebaeude"), schlank="--schlank" in optionen)
+                 netz="--ohne-netz" not in optionen, gebaeude=optionen.get("--gebaeude"), schlank="--voll" not in optionen)
     print(f"  Objektakte: {Path(argumente[1]).stat().st_size / 1e6:.1f} MB, {info['dauer_s']} s")
 
 

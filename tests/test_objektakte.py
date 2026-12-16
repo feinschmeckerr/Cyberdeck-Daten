@@ -401,7 +401,7 @@ class GanzerLauf(unittest.TestCase):
         pbf.write_bytes(b"x")
         ziel = self.ordner / "objektakte.sqlite"
         with mock.patch.object(oa, "osm_holen", return_value=(bauten, umfeld)):
-            info = oa.bauen(pbf, ziel, self.zw, netz=False, bericht=self.ordner / "bericht.md", log=lambda *_a: None)
+            info = oa.bauen(pbf, ziel, self.zw, netz=False, bericht=self.ordner / "bericht.md", log=lambda *_a: None, schlank=False)
         self.assertEqual(info["fassung"], "1")
         db = sqlite3.connect(ziel)
         k = db.execute("SELECT gid, guete, og, teile_og, hochhausteil, sol_og, denkmal, hoehe_m, anschriften, name FROM kataster WHERE alkis='R'").fetchone()
@@ -438,8 +438,8 @@ class GanzerLauf(unittest.TestCase):
         pbf.write_bytes(b"x")
         voll, duenn = self.ordner / "voll.sqlite", self.ordner / "schlank.sqlite"
         with mock.patch.object(oa, "osm_holen", return_value=(bauten, umfeld)):
-            oa.bauen(pbf, voll, self.zw, netz=False, log=lambda *_a: None)
-            info = oa.bauen(pbf, duenn, self.zw, netz=False, log=lambda *_a: None, schlank=True)
+            oa.bauen(pbf, voll, self.zw, netz=False, log=lambda *_a: None, schlank=False)
+            info = oa.bauen(pbf, duenn, self.zw, netz=False, log=lambda *_a: None)   # Standard: schlank
         return voll, duenn, info
 
     def test_schlank_zeigt_dieselben_werte_wie_voll(self):
@@ -495,6 +495,13 @@ class GanzerLauf(unittest.TestCase):
         self.assertEqual(u["kataster"], (1, 1))
         self.assertEqual(u["adresse"], (1, 1))
         self.assertEqual(u["einrichtung"], (0, 0))
+
+    def test_standard_ist_schlank_voll_nur_auf_wunsch(self):
+        import inspect
+        self.assertTrue(inspect.signature(oa.bauen).parameters["schlank"].default)
+        voll, duenn, info = self.bauen_beide()
+        self.assertEqual(sqlite3.connect(voll).execute("SELECT wert FROM info WHERE schluessel = 'variante'").fetchone(), ("voll",))
+        self.assertEqual(sqlite3.connect(duenn).execute("SELECT wert FROM info WHERE schluessel = 'variante'").fetchone(), ("schlank",))
 
     def test_lage_teilen(self):
         self.assertEqual(schlank._teilen("Straße des 17. Juni 114"), ("Straße des 17. Juni", "114"))
