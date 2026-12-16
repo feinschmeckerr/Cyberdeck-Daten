@@ -3,7 +3,7 @@ Verkehrsinseln als Vektorkacheln aus den OSM-Rohdaten eines Landes – Datei `st
 (neben gebaeude.mbtiles). Die App zeichnet daraus ab Zoom 17 weiße Zebrastreifen quer über die Fahrbahn, Furten
 an Ampeln und helle Inseln, mit --markierungen dazu Fahrbahn, Leit- und Haltelinien und Pfeile, mit --kurven runde Kurven.
 
-    python3 werkzeuge/strassenraum.py [--markierungen] [--kurven] [--pfeilform=linie|rms|apple] <rohdaten.osm.pbf> <strassenraum.mbtiles>
+    python3 werkzeuge/strassenraum.py [--markierungen] [--kurven] [--pfeilform=rms|apple|linie] <rohdaten.osm.pbf> <strassenraum.mbtiles>
 
 Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
   uebergaenge  Linien quer über die Fahrbahn, von Bord zu Bord – je gequerter Fahrbahn ein Stück, nichts auf Gehweg,
@@ -255,6 +255,8 @@ def pfeil_versatz(links, rechts, lo, hi):
     return 0.0
 
 
+MIT_FLAECHE = ("fl",)           # Zusatz am Strich-Pfeil (kind pfeil): es gibt zu ihm eine Fläche (pfeil-flaeche), der neue Stil blendet den Strich aus
+PFEILFORM_STANDARD = "rms"      # F279 (Nutzerin 16.12.): Form A, Pfeile als Flächen nach RMS; die Strichform bleibt für ältere App-Versionen daneben
 SCHUTZ = ("schutz",)            # Zusatz an rad und radstreifen: Schutzstreifen (gestrichelt, Teil der Fahrbahn, Z. 340)
 
 
@@ -1518,7 +1520,7 @@ class _Gitter:
         return self.zellen.get((int(math.floor(lon / self.ZL)), int(math.floor(lat / self.ZB))), ())
 
 
-def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
+def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD):
     """Gesammelte Rohdaten → ([(kind, [(lon, lat), …], extra)], zaehler). geteilt: Knoten, an denen nicht geglättet wird
     (wie in der Ebene „strassen“); furten: {Knoten: (kind, Richtung, schief)} aus uebergaenge_bauen."""
     knoten = roh["knoten"]
@@ -2267,29 +2269,34 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
                             links_ab += RAD_LINIE_M / 2
                         if i == len(arten) - 1 and ("right" if vorwaerts else "left") in ex:
                             rechts_ab += RAD_LINIE_M / 2
-                        flaechig = pfeilform in PFEIL_FORMEN
-                        zeichnen = (lambda m_: pfeil_flaechen(m_, (ux, uy), a, pfeilform)) if flaechig \
-                            else (lambda m_: pfeil(m_, (ux, uy), a))
-                        striche = zeichnen(mitte)
-                        quer = [(q[0] - mitte[0]) * uy - (q[1] - mitte[1]) * ux for strich in striche for q in strich]
-                        randbreite = 0.0 if flaechig else STRICH_HALB_M
-                        erlaubt = (links_ab - PFEIL_RAND_M) + (rechts_ab - PFEIL_RAND_M)
-                        if quer and max(quer) - min(quer) + 2 * randbreite > erlaubt > 0:
-                            # zu breit für den Fahrstreifen (kombinierter Pfeil): schmaler zeichnen, nicht über die Linien ragen lassen
-                            faktor = max(PFEIL_STAUCH_MIN, (erlaubt - 2 * randbreite) / max(1e-6, max(quer) - min(quer)))
-                            striche = quer_gestaucht(striche, mitte, (ux, uy), faktor)
-                            quer = [(q[0] - mitte[0]) * uy - (q[1] - mitte[1]) * ux for strich in striche for q in strich]
-                            z["pfeil_gestaucht"] += 1
-                        versatz = pfeil_versatz(min(quer) - randbreite, max(quer) + randbreite,
-                                                -(links_ab - PFEIL_RAND_M), rechts_ab - PFEIL_RAND_M) if quer else 0.0
-                        if versatz:
-                            mitte = (mitte[0] + uy * versatz, mitte[1] - ux * versatz)
-                            striche = [[(q[0] + uy * versatz, q[1] - ux * versatz) for q in strich] for strich in striche]
-                        gesperrt = [global_(strich, bezug) for strich in striche]
-                        if any(furt_sperre.drin(lo, la) or sperren.drin(lo, la) for strich in gesperrt for lo, la in _entlang(strich, 1.0)):
-                            gesperrt_n += 1                  # F283: keiner auf einer Furt, Insel oder im Kreuzungsfächer
-                            continue
-                        liste.append((gesperrt, flaechig))
+                        for form_ in ((pfeilform, "linie") if pfeilform in PFEIL_FORMEN else ("linie",)):
+                            flaechig = form_ in PFEIL_FORMEN
+                            zeichnen = (lambda m_: pfeil_flaechen(m_, (ux, uy), a, form_)) if flaechig \
+                                else (lambda m_: pfeil(m_, (ux, uy), a))
+                            mitte_f = mitte
+                            striche = zeichnen(mitte_f)
+                            quer = [(q[0] - mitte_f[0]) * uy - (q[1] - mitte_f[1]) * ux for strich in striche for q in strich]
+                            randbreite = 0.0 if flaechig else STRICH_HALB_M
+                            erlaubt = (links_ab - PFEIL_RAND_M) + (rechts_ab - PFEIL_RAND_M)
+                            if quer and max(quer) - min(quer) + 2 * randbreite > erlaubt > 0:
+                                # zu breit für den Fahrstreifen (kombinierter Pfeil): schmaler zeichnen, nicht über die Linien ragen lassen
+                                faktor = max(PFEIL_STAUCH_MIN, (erlaubt - 2 * randbreite) / max(1e-6, max(quer) - min(quer)))
+                                striche = quer_gestaucht(striche, mitte_f, (ux, uy), faktor)
+                                quer = [(q[0] - mitte_f[0]) * uy - (q[1] - mitte_f[1]) * ux for strich in striche for q in strich]
+                                if form_ == pfeilform:
+                                    z["pfeil_gestaucht"] += 1
+                            versatz = pfeil_versatz(min(quer) - randbreite, max(quer) + randbreite,
+                                                    -(links_ab - PFEIL_RAND_M), rechts_ab - PFEIL_RAND_M) if quer else 0.0
+                            if versatz:
+                                striche = [[(q[0] + uy * versatz, q[1] - ux * versatz) for q in strich] for strich in striche]
+                            gesperrt = [global_(strich, bezug) for strich in striche]
+                            if any(furt_sperre.drin(lo, la) or sperren.drin(lo, la) for strich in gesperrt for lo, la in _entlang(strich, 1.0)):
+                                if form_ == pfeilform:
+                                    gesperrt_n += 1          # F283: keiner auf einer Furt, Insel oder im Kreuzungsfächer
+                                    break
+                                continue
+                            # Strichform neben der Fläche (F279): ältere App-Versionen zeichnen nur kind=pfeil; fl=1 sagt dem neuen Stil, dass es die Fläche gibt
+                            liste.append((gesperrt, flaechig, pfeilform in PFEIL_FORMEN and not flaechig))
                     return liste, verdeckt, gesperrt_n
 
                 # Ragt vorn eine Insel oder Furt auf die Stelle, rücken alle Pfeile der Richtung zusammen zurück (bis 14 m), statt
@@ -2314,10 +2321,11 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
                 liste, verdeckt, gesperrt_n = beste
                 z["verdeckt"] += verdeckt
                 z["pfeil_gesperrt"] += gesperrt_n
-                for striche_g, flaechig in liste:
+                for striche_g, flaechig, mit_flaeche in liste:
                     for strich in striche_g:
-                        aus.append(("pfeil-flaeche" if flaechig else "pfeil", strich, None))
-                    z["pfeile"] += 1
+                        aus.append(("pfeil-flaeche" if flaechig else "pfeil", strich, MIT_FLAECHE if mit_flaeche else None))
+                    if not mit_flaeche:
+                        z["pfeile"] += 1
         # Radfahrstreifen: Linie an der Grenze zwischen Autoteil und Streifen, dazu der Streifen als Fläche (F274)
         for seite in sorted(ex):
             vz = 1 if seite == "right" else -1
@@ -2338,7 +2346,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform="linie"):
     return aus, z
 
 
-def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform="linie"):
+def markierungen_lesen(pfad, geteilt=None, roh=None, furten=None, pfeilform=PFEILFORM_STANDARD):
     """OSM → [(kind, [(lon, lat), …], extra)] der Stufe C."""
     if roh is None:
         roh = sammeln(pfad)
@@ -2676,6 +2684,8 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
         tags = {"kind": kind}
         if extra == SCHUTZ:
             tags["schutz"] = 1
+        elif extra == MIT_FLAECHE:
+            tags["fl"] = 1
         elif extra is not None:
             tags["b"] = str(extra[0])
             tags["klasse"] = extra[1]
@@ -2721,7 +2731,7 @@ def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
     return ergebnis
 
 
-def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen=()):
+def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen=(), pfeilform=PFEILFORM_STANDARD):
     ziel = Path(ziel)
     if ziel.exists():
         ziel.unlink()
@@ -2743,7 +2753,7 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
     vektor = {"vector_layers": [
         {"id": "uebergaenge", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "syn": "Number"}},
         {"id": "inseln", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String"}},
-        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number", "schutz": "Number"}},
+        {"id": "markierungen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1], "fields": {"kind": "String", "b": "String", "klasse": "String", "bau": "Number", "schutz": "Number", "fl": "Number"}},
         {"id": "strassen", "minzoom": ZOOMS[0], "maxzoom": ZOOMS[-1],
          "fields": {"kind": "String", "tunnel": "Boolean", "bridge": "Boolean", "service": "String", "bau": "Number"}}]}
     je_art = {a: sum(1 for k, _s, _p in linien if k == a) for a in RANG}
@@ -2751,8 +2761,8 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
             "bounds": f"{west:.5f},{sued:.5f},{ost:.5f},{nord:.5f}", "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
             "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "quelle": Path(quelle).name, "fassung": str(FASSUNG),
             "kennung": "uebergaenge: kind zebra|ampel|markiert, syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
-                       "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen)",
-            "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
+                       "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen); fl 1 = Strich-Pfeil, zu dem es eine Fläche (pfeil-flaeche) gibt",
+            "pfeilform": pfeilform, "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
             "markiert": str(je_art["markiert"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
             "inseln": str(len(flaechen)), "kacheln": str(anzahl), "json": json.dumps(vektor), **{f"z_{k}": str(v) for k, v in zaehler.items()}}
     db.executemany("INSERT INTO metadata VALUES (?, ?)", meta.items())
@@ -2778,13 +2788,13 @@ def main():
         zaehler["strassen"] = len(strassen)
         print(f"  Straßen und Gleise geglättet (Kurven): {len(strassen)}")
     if "--markierungen" in sys.argv:
-        form = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pfeilform=")), "linie")
+        form = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--pfeilform=")), PFEILFORM_STANDARD)
         if form not in ("linie", *PFEIL_FORMEN):
             sys.exit(f"--pfeilform={form}: erlaubt sind linie, " + ", ".join(PFEIL_FORMEN))
         markierungen, zm = markierungen_bauen(roh, geteilt, furten, form)
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
         print(f"  Markierungen (Stufe C): {zm}")
-    meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen)
+    meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen, form if "--markierungen" in sys.argv else "linie")
     groesse = Path(argumente[1]).stat().st_size
     print(f"  Straßenraum: {meta['uebergaenge']} Übergänge (zebra {meta['zebra']}, ampel {meta['ampel']}, markiert "
           f"{meta['markiert']}, davon aus Punkten errechnet {meta['errechnet']}), {meta['inseln']} Inseln, "

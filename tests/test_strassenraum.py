@@ -1038,17 +1038,32 @@ class PfeilFlaechen(unittest.TestCase):
     def test_ohne_richtung_kein_pfeil(self):
         self.assertEqual(sr.pfeil_flaechen((0.0, 0.0), (1.0, 0.0), "none", "rms"), [])
 
-    def test_schalter_standard_bleibt_die_linienform(self):
+    def test_standard_ist_form_a_rms_und_die_strichform_bleibt_fuer_aeltere_apps_daneben(self):
+        tags = {"highway": "secondary", "lanes": "2", "oneway": "yes", "turn:lanes": "through|right"}
+        r = roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])])
+        self.assertEqual(sr.PFEILFORM_STANDARD, "rms")
+        aus, z = sr.markierungen_bauen(r, set())
+        flaechen = [k for k, _p, _e in aus if k == "pfeil-flaeche"]
+        striche = [e for k, _p, e in aus if k == "pfeil"]
+        self.assertTrue(flaechen)
+        self.assertTrue(striche)                                   # ältere Apps zeichnen nur kind=pfeil
+        self.assertTrue(all(e == sr.MIT_FLAECHE for e in striche))   # fl=1: der neue Stil blendet sie aus
+        self.assertEqual(z["pfeile"], 2)                           # gezählt wird je Pfeil einmal
+        # --pfeilform=linie: nur Striche, ohne fl
+        aus, _z = sr.markierungen_bauen(r, set(), None, "linie")
+        self.assertNotIn("pfeil-flaeche", {k for k, _p, _e in aus})
+        self.assertTrue(all(e is None for k, _p, e in aus if k == "pfeil"))
+
+    def test_fl_und_pfeilform_kommen_in_die_kachel_und_die_metadaten(self):
         tags = {"highway": "secondary", "lanes": "2", "oneway": "yes", "turn:lanes": "through|right"}
         r = roh(strassen=[weg(tags, [(1, -150, 0), (2, 150, 0)])])
         aus, _z = sr.markierungen_bauen(r, set())
-        arten = {k for k, _p, _e in aus}
-        self.assertIn("pfeil", arten)
-        self.assertNotIn("pfeil-flaeche", arten)
-        aus, _z = sr.markierungen_bauen(r, set(), None, "rms")
-        arten = {k for k, _p, _e in aus}
-        self.assertIn("pfeil-flaeche", arten)
-        self.assertNotIn("pfeil", arten)
+        kacheln = sr.kacheln_bauen([], [], 16, aus)
+        self.assertTrue(kacheln)
+        ziel = tempfile.mkdtemp() + "/t.mbtiles"
+        meta = sr.schreiben(ziel, [], [], {}, "x.osm.pbf", aus, ())
+        self.assertEqual(meta["pfeilform"], "rms")
+        self.assertIn('"fl"', meta["json"])
 
     def test_flaechenpfeile_halten_den_abstand_zur_radlinie(self):
         tags = {**Radfahrstreifen.TAGS}
