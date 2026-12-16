@@ -934,16 +934,22 @@ def pfeil(spitze, u, art):
 #   rms    nach den Richtlinien für Markierungen (RMS, Zeichen 297): schlanker Schaft, gefüllte Spitze, geschwungener
 #          Abbiegeast. Länge 5,0 m auf Straßen außer Autobahnen (7,5 m, 50 % länger und 20 % breiter) und 3,0 m auf Radfahrstreifen: DVR/DSGS-
 #          Leitfaden Fahrbahnmarkierungen 2014, Anhang A2 „Wichtige Abmessungen aus den RMS (Teil 1)“, Zeichen 297 (BELEGT; Radfahrstreifen-Pfeile
-#          bauen wir nicht). Die übrigen Maße (Schaft 0,25 m, Spitze 1,1 m breit und 1,3 m lang, Abbiegewinkel 38°/20°) sind eine ANNAHME: die
-#          Zeichnung des Leitfadens liegt nicht als Text vor, und das Luftbild (TrueDOP, 0,2 m je Bildpunkt) löst eine Spitze von ~1 m nicht
-#          messbar auf (Versuch 16.12.: an 48 Pfeilorten in Berlin war kein Pfeil eindeutig vermessbar: Schatten, Fahrzeuge, Leitlinien dort). Vor
-#          der Übernahme mit dem Maßblatt der RMS (FGSV, Teil 1) abgleichen. Der Rand des Abbiegeasts ist am Kachelraster (0,09 m bei Zoom 16) etwas gestuft.
+#          bauen wir nicht). Spitzenlänge, Spitzenbreite und Schaftbreite: GEMESSEN am Luftbild (TrueDOP Berlin 2026, 0,2 m je Bildpunkt,
+#          D1b 16.12.2026, unabhängig von unserer Platzierung): 67 gerade Pfeile an 38 Kreuzungen in Mitte, Friedrichshain und Lichtenberg
+#          (Bild entzerrt, Äquivalentbreite je Zeile, Profil Schaft + dreieckige Spitze mit Unschärfe angepasst; die Unschärfe an den
+#          Leitlinien-Strichen derselben Aufnahmen geeicht, 48 Pfeile; Vorwärtssimulation für den Messfehler). Länge 5,2 ± 0,4 m (bestätigt die
+#          5,0 m), Spitzenlänge 2,2 ± 0,3 m (Messfehler +0,1 m → 2,0 m; die frühere Annahme 1,3 m war zu kurz), Schaftbreite roh 0,27 m,
+#          geeicht 0,15 bis 0,18 ± 0,05 m (je nach angenommener Leitlinienbreite 0,12/0,15 m) → 0,2 m, Spitzenbreite (Grundlinie des Dreiecks)
+#          roh 0,63 ± 0,08 m, geeicht 0,34 bis 0,43 ± 0,1 m → 0,5 m (die frühere Annahme 1,1 m war doppelt so breit). Breiten sind bei 0,2 m je
+#          Bildpunkt nur mit dieser Unsicherheit messbar (Unschärfe und Rauschen vergrößern sie, die Eichung verkleinert sie), Länge und
+#          Spitzenlänge sind sicher. Der Abbiegewinkel 38°/20° und die Form des Abbiegeasts bleiben ANNAHME (gebogene Pfeile lassen sich mit diesem
+#          Verfahren nicht anpassen). Der Rand des Abbiegeasts ist am Kachelraster (0,09 m bei Zoom 16) etwas gestuft.
 #   apple  kürzer und kräftiger wie in Apple Karten: Länge 3,4 m, Schaft 0,5 m, Spitze 1,4 m breit und 1,1 m lang (Schätzung
 #          nach dem Bildeindruck, keine Messung).
 # Die Flächen kommen als kind „pfeil-flaeche“ (ein Ring je Teil des Pfeils) in die Ebene markierungen; ein älterer Stil
 # kennt die Art nicht und zeichnet nichts – darum bleibt der Standard bis zur Wahl die Linienform.
 PFEIL_FORMEN = {
-    "rms": {"laenge": 5.0, "schaft": 0.25, "spitze_b": 1.1, "spitze_l": 1.3, "wurzel": 3.0,
+    "rms": {"laenge": 5.0, "schaft": 0.2, "spitze_b": 0.5, "spitze_l": 2.0, "wurzel": 3.0,
             "ast": {"links": 38.0, "schraeg": 20.0}, "basis": {"links": (1.2, 0.55), "schraeg": (1.4, 0.30)}},
     "apple": {"laenge": 3.4, "schaft": 0.5, "spitze_b": 1.4, "spitze_l": 1.1, "wurzel": 2.0,
               "ast": {"links": 40.0, "schraeg": 22.0}, "basis": {"links": (0.9, 0.5), "schraeg": (1.2, 0.3)}},
@@ -1008,6 +1014,7 @@ def pfeil_flaechen(spitze, u, art, form):
         else:
             winkel = math.radians(m["ast"]["schraeg" if schraeg else "links"])
             bf, bq = m["basis"]["schraeg" if schraeg else "links"]
+            bf = max(bf, m["spitze_l"] * math.cos(winkel) + 0.15)   # die Spitze des Asts endet vor der Pfeilspitze (bei langer Spitze weiter hinten)
             ende = (-bf, seite * bq)                          # Fuß der Spitze
         richtung = (math.cos(winkel), seite * math.sin(winkel))
         ab_f = max(ende[0] - 1.8, -laenge + 0.6) if gerade else wurzel                # Abzweig weit genug hinter dem Fuß der Spitze
@@ -2907,7 +2914,10 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, pruefen):
                     if bn is not None and not any(abs(x[0] - wo) < 25.0 for x in halte):
                         za_ = zufahrt_achse(xy, s, min(max(wo, 1.0), ende - 1.0), True)
                         seite_ = 0 if za_ is None else (1 if bn[1][0] * za_[1][1] - bn[1][1] * za_[1][0] > 0 else -1)      # Seite der Nebenstraße (rechts = +1)
-                        fenster.append((wo - bn[0] / 2 - EINMUENDUNG_RAND_M, wo + bn[0] / 2 + EINMUENDUNG_RAND_M, seite_))
+                        # D1b: schräg einmündende Nebenstraße – ihr Band liegt längs der Hauptstraße über Breite / sin(Winkel) (mindestens 30°)
+                        sin_ = 1.0 if za_ is None else max(0.5, abs(bn[1][0] * za_[1][1] - bn[1][1] * za_[1][0]))
+                        halb_ = bn[0] / 2 / sin_
+                        fenster.append((wo - halb_ - EINMUENDUNG_RAND_M, wo + halb_ + EINMUENDUNG_RAND_M, seite_))
                         continue
                     sperren.append((wo - v, wo + v))
             for wo, r in pos_quer:

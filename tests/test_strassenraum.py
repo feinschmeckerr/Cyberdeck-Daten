@@ -1762,6 +1762,19 @@ class MarkierungsRegeln(unittest.TestCase):
         else:
             self.fail("keine Leitlinie über die Einmündung")
 
+    def test_g9_fenster_waechst_bei_schraeg_einmuendender_nebenstrasse_D1b(self):
+        # Das Band einer unter 40° einmündenden Nebenstraße liegt längs der Hauptstraße über Breite / sin 40°; ein Fenster von nur
+        # Breite + 3 m ließ die durchgezogene Mittellinie (Z 295) in die Ecke des Nebenstraßenbands laufen (D1b, b2: mitte-voll in der Einmündung)
+        haupt = {"highway": "primary", "lanes": "4"}
+        breite = sr.band_m({"highway": "residential"})
+        r = roh(strassen=[weg(haupt, [(1, -100, 0), (2, 0, 0), (3, 100, 0)]), weg({"highway": "residential"}, [(4, 31, 26), (2, 0, 0)])])
+        aus, _z = sr.markierungen_bauen(r, {2})
+        leit = [[meter(p) for p in pts] for k, pts, _e in aus if k == "mitte" and abs(meter(pts[0])[1]) < 0.5 and abs(meter(pts[0])[0]) < 30]
+        self.assertTrue(leit)                       # (innerhalb des Bands der Nebenstraße schneidet sichtbare() die Linie weiter)
+        soll = breite / 2 / math.sin(math.atan2(26, 31)) + sr.EINMUENDUNG_RAND_M
+        self.assertAlmostEqual(min(x for l in leit for x, _y in l), -soll, delta=0.6)
+        self.assertGreater(soll, breite / 2 + sr.EINMUENDUNG_RAND_M + 1.0)
+
     def test_g10_radstreifen_breitstrich_unterbrochen_ueber_die_einmuendung_auf_der_seite_der_nebenstrasse(self):
         haupt = {"highway": "secondary", "lanes": "2", "cycleway:right": "lane"}
         # Nebenstraße von Süden = rechts der Fahrtrichtung (Osten)
