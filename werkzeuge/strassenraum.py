@@ -1133,6 +1133,7 @@ GABEL_BAULICH_M = 2.0        # ab so viel Abstand der Innenkanten ist die Trennu
 GABEL_RAD_MIN_M = 30.0       # Radfahrstreifen auf Gabelästen unter 30 m, deren Ende nur Wegwechsel ist, werden nicht gezeichnet
 GABEL_SPITZE_M = 10.0        # so lang läuft die Spitze des dunklen Mittelstreifens aus
 GABEL_DOPPEL_MIN_BT = 7.0    # erst ab dieser Breite der Straße (m) trennt eine Doppellinie die Äste; ein 6-m-Weg hat je Ast einen Streifen und keine Linie
+GABEL_DOPPEL_MIN_LAENGE_M = 12.0   # kürzere Stücke Doppellinie zwischen den Ästen entfallen
 GABEL_DOPPEL_M = 0.15        # Abstand jeder Linie der Doppellinie von der Mitte
 _GRUND = []                  # Zähler-Hilfe: Gründe, aus denen gabel_analyse keine Gabelung erkennt (wird in gabel_profile geleert)
 
@@ -1292,12 +1293,20 @@ def gabel_analyse(strasse, ast_a, ast_b):
         return aussen_ + innen_[::-1]
     # Mittellinie (Doppellinie) bis zum Beginn der dunklen Trennung
     pfad = mitte_k[:(k2 if k2 is not None else n) + 1] if bt >= GABEL_DOPPEL_MIN_BT else []     # schmaler Weg: gar keine Linie
+    # ein kurzes Stück Doppellinie wirkt wie ein Zeichenfehler: unter GABEL_DOPPEL_MIN_LAENGE_M gar keine (gezählt über "doppellinie_kurz")
+    kurz = bool(pfad) and (len(pfad) - 1) * GABEL_SCHRITT_M < GABEL_DOPPEL_MIN_LAENGE_M
+    if kurz:
+        pfad = []
+    elif len(pfad) > 4:      # Wellen aus den Innenkanten der Äste herausmitteln (Anfang und Ende bleiben)
+        for _ in range(3):
+            pfad = [pfad[0]] + [((pfad[i - 1][0] + 2 * pfad[i][0] + pfad[i + 1][0]) / 4, (pfad[i - 1][1] + 2 * pfad[i][1] + pfad[i + 1][1]) / 4)
+                                for i in range(1, len(pfad) - 1)] + [pfad[-1]]
     # Einheitsvektoren nach außen: senkrecht zur Achse am Knoten, auf die Außenseite der Gabel
     def normale_aussen(d, aussen):
         nl = (-d[1], d[0])
         return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
     return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M,
-            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
+            "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "doppellinie_kurz": kurz, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
             "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
 
 
@@ -1355,6 +1364,8 @@ def gabel_profile(roh):
             zaehle("insel_zwischen_den_aesten")
             continue
         zaehle("gabel_weich_ausgeglichen" if erg["unfertig"] else "gabel")
+        if erg["doppellinie_kurz"]:
+            zaehle("doppellinie_unter_12_m_entfallen")
         for (i, anfang, t, pfad, b_, _f, _bz), name, aussen in ((ein[0], "a", erg["aussen"][0]), (ein[1], "b", erg["aussen"][1])):
             refs = roh["strassen"][i][1]
             nachbar = refs[1] if anfang else refs[-2]

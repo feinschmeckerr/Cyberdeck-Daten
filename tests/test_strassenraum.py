@@ -824,6 +824,19 @@ class GabelungNase(unittest.TestCase):
         self.assertEqual(mit_insel(0)["gabel_insel_zwischen_den_aesten"], 1)
         self.assertEqual(mit_insel(30)["gabeln"], 1)                     # Mittelinsel erst weit hinter dem Knoten: bleibt Gabel
 
+    def test_normaler_wegwechsel_hat_keine_doppellinie_und_kurze_stuecke_entfallen(self):
+        # zwei Wegstücke gleicher Art hintereinander (nur Wegwechsel, kein Einbahnpaar): keine Gabel, keine Doppellinie, Mittellinie läuft durch
+        r = roh(strassen=[weg(self.T, [(1, -100, 0), (2, 0, 0)]), weg(self.T, [(2, 0, 0), (3, 100, 0)])])
+        aus, z = sr.markierungen_bauen(r, {2})
+        self.assertEqual(z["gabeln"], 0)
+        self.assertTrue(all(abs(y) < 0.01 for l in self.linien(aus, "mitte-voll") for _x, y in l))          # nur die eine durchgehende Mittellinie, keine Doppellinie
+        # eine Gabel, deren Äste nur 10 m lang sind: die Doppellinie wäre ein kurzer Stummel und entfällt (gezählt)
+        kurz = self.fork(a_ziel=(10, 5), b_ziel=(10, -5))
+        aus, z = sr.markierungen_bauen(kurz, {2})
+        doppel = [l for l in self.linien(aus, "mitte-voll") if max(abs(y) for _x, y in l) < 0.4 and min(x for x, _y in l) > -1]
+        self.assertEqual(doppel, [])
+        self.assertEqual(sr.gabel_profile(kurz).get(("stat", 0), {}).get("doppellinie_unter_12_m_entfallen", 0), 1)
+
     def test_echte_kreuzungen_bleiben_wie_sie_waren(self):
         r = roh(strassen=[weg({"highway": "primary", "lanes": "4"}, [(1, -100, 0), (2, 0, 0)]),
                           weg({"highway": "primary", "lanes": "4"}, [(2, 0, 0), (3, 100, 0)]),
