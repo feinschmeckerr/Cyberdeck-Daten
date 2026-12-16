@@ -294,9 +294,7 @@ land_bauen() {
         "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassenraum.mbtiles
     fi
     # W12 Straßenrand und Verkehrszeichen, W58 Bäume – klein, immer dabei
-    # Gabelungen, die im Straßenraum auf den Trichter zurückgefallen sind, bekommen auch hier keine Gabel-Ränder
-    RUECKFALL=""; if [ "$STRASSENRAUM" = 1 ]; then RUECKFALL="--gabel-rueckfall=kartendaten/strassenraum.mbtiles"; fi
-    schritt "Straßenrand (strassenrand.py)" "$PY" "$WERKZEUGE/strassenrand.py" $RUECKFALL \
+    schritt "Straßenrand (strassenrand.py)" "$PY" "$WERKZEUGE/strassenrand.py" \
       "kartendaten/osm/$land-latest.osm.pbf" kartendaten/strassenrand.mbtiles
     schritt "Bäume (baeume.py)" "$PY" "$WERKZEUGE/baeume.py" "kartendaten/osm/$land-latest.osm.pbf" kartendaten/baeume.mbtiles
     for e in geschosse eingaenge objekt; do

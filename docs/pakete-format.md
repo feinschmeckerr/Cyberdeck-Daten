@@ -103,12 +103,16 @@ Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken
   Einbahn-Äste stetig auf den echten Wegabstand (Bänder als `platz`-Flächen am Anfang, dann `fahrbahn`). Zwischen den Ästen trennt eine
   Doppellinie (`mitte-voll`, nur Straßen ab 7 m), bei mindestens 2 m Abstand der Innenkanten ein dunkler Mittelstreifen. Zähler `z_gabel_*`
   nennen die Gründe, aus denen eine Gabel nicht erkannt wird (Insel am Knoten, Klasse/Name verschieden, Winkel, Äste zu kurz, kein Einbahnpaar).
-- Prüfung und Rückfall je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere,
-  keine Doppellinie in Kreuzungsfläche oder auf Insel, keine dunkle Lücke und keine Naht in der Fläche zwischen den Ästen, keine Stufe
-  über 0,5 m, keine Linie über 20° schräg zur Bandachse). Fällt eine durch, hat sie die Darstellung vor F275 (Trichter als `platz`,
-  Kreuzungsbehandlung); Zähler `z_m_gabel_rueckfall`, `z_m_gabel_rueckfall_<regel>`, `z_m_gabel_geprueft`, Knoten in
-  `z_m_gabel_rueckfall_knoten` (kommagetrennte OSM-Knoten). `strassenrand.py --gabel-rueckfall=<strassenraum.mbtiles>` liest sie, damit
-  die Ränder dort nicht der Gabel folgen (`daten-lauf.sh` übergibt es). Fahrbahnstücke gleicher Breite und Klasse an einem Wegwechsel
+- Prüfung und zwei Stufen je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere,
+  keine Doppellinie in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der Fläche zwischen
+  den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Doppellinie oder mit Knick,
+  kein Strichstummel). Stufe 1 (neue Form): Nase, Füllflächen und Doppellinie, nur wo wirklich eine bauliche Trennung beginnt. Alle anderen
+  Gabelungen (keine Trennung oder Prüfung nicht bestanden) bekommen Stufe 2, die „ruhige“ Form: dieselbe Fläche, aber keine Doppellinie;
+  Leit- und Mittellinien der Straße enden 10 m vor dem Knoten (auf ganze Striche gerundet, kein Strichstück unter 1,5 m), auf den Ästen
+  beginnen sie erst an der Nase; der innere Radstreifen endet mit ihnen, der äußere läuft weiter. Den D0-Trichter gibt es nicht mehr.
+  Zähler `z_m_gabel_geprueft`, `z_m_gabel_ruhig_ohne_trennung`, `z_m_gabel_rueckfall` (Stufe 2 wegen der Regeln), `z_m_gabel_rueckfall_<regel>`,
+  Knoten und Regel in `z_m_gabel_rueckfall_regeln`; besteht auch Stufe 2 eine Regel nicht: `z_m_gabel_ruhig_scheitert` (`_<regel>`, Knoten in
+  `z_m_gabel_ruhig_scheitert_knoten`). Fahrbahnstücke gleicher Breite und Klasse an einem Wegwechsel
   (kein Abzweig, Knick höchstens 25°) sind eine Linie (`z_m_fahrbahn_verbunden`): keine Stufe in der Außenkante. Der Rand auf Brücken
   bleibt und trägt `bruecke`=1 (der Straßenraum zeichnet dort kein Band).
 
