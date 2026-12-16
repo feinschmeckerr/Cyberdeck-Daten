@@ -1444,3 +1444,37 @@ class PlacementLage(unittest.TestCase):
         ys = sorted(meter(p)[1] for p in linien[0][2])
         self.assertAlmostEqual((ys[0] + ys[1]) / 2, -5.0, delta=0.1)
         self.assertAlmostEqual(ys[1] - ys[0], 10.0, delta=0.1)      # Länge = Bandbreite
+
+
+class UebergaengeAufBandKappen(unittest.TestCase):
+    """F294: Übergänge enden am gezeichneten Band."""
+
+    def band(self, breite=7.5):
+        return [("fahrbahn", [ort(-50, 0), ort(50, 0)], (str(breite), "tertiary"))]
+
+    def uebergang(self, y0, y1, x=0.0):
+        return [("zebra", False, [ort(x, y0), ort(x, y1)])]
+
+    def test_zu_langer_uebergang_wird_auf_das_band_gekappt(self):
+        linien, z = sr.uebergaenge_kappen(self.uebergang(-9, 9), self.band())
+        ys = sorted(meter(p)[1] for p in linien[0][2])
+        self.assertAlmostEqual(ys[0], -3.75 - 0.3, delta=0.6)
+        self.assertAlmostEqual(ys[1], 3.75 + 0.3, delta=0.6)
+        self.assertEqual(z["uebergang_gekappt"], 1)
+
+    def test_passender_uebergang_bleibt(self):
+        orig = self.uebergang(-4.2, 4.2)
+        linien, z = sr.uebergaenge_kappen(orig, self.band())
+        self.assertEqual(linien, orig)
+        self.assertEqual(z["uebergang_gekappt"], 0)
+
+    def test_ohne_band_darunter_bleibt_die_linie(self):
+        orig = self.uebergang(30, 40, x=500.0)
+        linien, z = sr.uebergaenge_kappen(orig, self.band())
+        self.assertEqual(linien, orig)
+        self.assertEqual(z["uebergang_ohne_band"], 1)
+
+    def test_kreuzungsflaeche_zaehlt_als_fahrbahn(self):
+        flaeche = ("platz", [ort(-6, -12), ort(6, -12), ort(6, 12), ort(-6, 12)], None)
+        linien, z = sr.uebergaenge_kappen(self.uebergang(-11, 11), self.band() + [flaeche])
+        self.assertEqual(z["uebergang_gekappt"], 0)

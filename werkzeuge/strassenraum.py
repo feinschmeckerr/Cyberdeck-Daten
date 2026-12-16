@@ -2656,6 +2656,89 @@ def zuschneiden(punkte, rand):
     return teile
 
 
+def uebergaenge_kappen(linien, markierungen, spielraum_m=1.0, probe_m=0.5, zelle_m=60.0):
+    """F294: Übergänge (Zebra, Ampel-Furt, Querung) enden am gezeichneten Band: ragt eine Linie an einem Ende mehr als `spielraum_m`
+    über Fahrbahnband (fahrbahn, Breite b) und Flächen (platz) hinaus, wird sie dort gekappt. Wo gar kein Band unter der Linie liegt
+    (Zufahrten, Wege ohne Band), bleibt sie unverändert. → (linien, Zähler)."""
+    if not linien or not markierungen:
+        return linien, {"uebergang_gekappt": 0, "uebergang_ohne_band": 0}
+    ref_lat = linien[0][2][0][1]
+    my, mx = meter_je_grad(ref_lat)
+    lon0, lat0 = linien[0][2][0]
+
+    def m_(p):
+        return ((p[0] - lon0) * mx, (p[1] - lat0) * my)
+
+    gitter = {}
+
+    def eintragen(box, was):
+        for cx in range(int(box[0] // zelle_m), int(box[2] // zelle_m) + 1):
+            for cy in range(int(box[1] // zelle_m), int(box[3] // zelle_m) + 1):
+                gitter.setdefault((cx, cy), []).append(was)
+
+    for kind, punkte, extra in markierungen:
+        if kind == "fahrbahn" and extra and len(punkte) >= 2:
+            hw = float(extra[0]) / 2 + 0.3
+            pm = [m_(p) for p in punkte]
+            for a, b in zip(pm, pm[1:]):
+                eintragen((min(a[0], b[0]) - hw, min(a[1], b[1]) - hw, max(a[0], b[0]) + hw, max(a[1], b[1]) + hw), ("s", a, b, hw))
+        elif kind == "platz" and len(punkte) >= 3:
+            pm = [m_(p) for p in punkte]
+            box = (min(x for x, _ in pm), min(y for _, y in pm), max(x for x, _ in pm), max(y for _, y in pm))
+            eintragen(box, ("p", pm, box))
+
+    def innen(pt):
+        for was in gitter.get((int(pt[0] // zelle_m), int(pt[1] // zelle_m)), ()):
+            if was[0] == "s":
+                _, a, b, hw = was
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                l2 = dx * dx + dy * dy
+                t = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2))
+                if math.hypot(pt[0] - a[0] - t * dx, pt[1] - a[1] - t * dy) <= hw:
+                    return True
+            else:
+                _, ring, box = was
+                if box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]:
+                    drin, j = False, len(ring) - 1
+                    for i in range(len(ring)):
+                        xi, yi = ring[i]
+                        xj, yj = ring[j]
+                        if (yi > pt[1]) != (yj > pt[1]) and pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi:
+                            drin = not drin
+                        j = i
+                    if drin:
+                        return True
+        return False
+
+    aus, gekappt, ohne = [], 0, 0
+    for kind, syn, punkte in linien:
+        if len(punkte) != 2:
+            aus.append((kind, syn, punkte))
+            continue
+        a, b = m_(punkte[0]), m_(punkte[1])
+        laenge = math.hypot(b[0] - a[0], b[1] - a[1])
+        n = max(2, int(laenge / probe_m))
+        proben = [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n + 1)]
+        drin = [innen(q) for q in proben]
+        if not any(drin):
+            ohne += 1
+            aus.append((kind, syn, punkte))
+            continue
+        erst = drin.index(True)
+        letzt = len(drin) - 1 - drin[::-1].index(True)
+        schritt = laenge / n
+        # nur kappen, wenn das Ende mehr als der Spielraum draußen liegt
+        i0 = erst if erst * schritt > spielraum_m else 0
+        i1 = letzt if (n - letzt) * schritt > spielraum_m else n
+        if (i0, i1) == (0, n) or (i1 - i0) * schritt < 2.0:
+            aus.append((kind, syn, punkte))
+            continue
+        gekappt += 1
+        aus.append((kind, syn, [punkte[0] if i0 == 0 else (lon0 + proben[i0][0] / mx, lat0 + proben[i0][1] / my),
+                                punkte[1] if i1 == n else (lon0 + proben[i1][0] / mx, lat0 + proben[i1][1] / my)]))
+    return aus, {"uebergang_gekappt": gekappt, "uebergang_ohne_band": ohne}
+
+
 def kacheln_bauen(linien, flaechen, zoom, markierungen=(), strassen=()):
     """→ {(x, y): Kachelbytes} (unkomprimiert) für diesen Zoom."""
     sammlung = {}
@@ -2793,6 +2876,8 @@ def main():
             sys.exit(f"--pfeilform={form}: erlaubt sind linie, " + ", ".join(PFEIL_FORMEN))
         markierungen, zm = markierungen_bauen(roh, geteilt, furten, form)
         zaehler.update({f"m_{k}": v for k, v in zm.items()})
+        linien, zk = uebergaenge_kappen(linien, markierungen)
+        zaehler.update(zk)
         print(f"  Markierungen (Stufe C): {zm}")
     meta = schreiben(argumente[1], linien, flaechen, zaehler, argumente[0], markierungen, strassen, form if "--markierungen" in sys.argv else "linie")
     groesse = Path(argumente[1]).stat().st_size
