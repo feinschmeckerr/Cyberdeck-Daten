@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 
 from strassenraum import (gabel_profile, gabel_versatz, sammeln, placement_lage, versatz_mit_rampe, BOGEN_MAX_M, EXTENT, KLASSE_M, PUFFER, band_m, ebene, global_, glaetten, kachel_xy,
-                          laengen, linie_befehle, lokal, meter_je_grad, stueck, unterirdisch, versetzen, varint, zickzack, zuschneiden)
+                          laengen, linie_befehle, lokal, meter_je_grad, stueck, versetzen, varint, zickzack, zuschneiden)
 
 FASSUNG = 1
 ZOOM = 16
@@ -196,10 +196,11 @@ def zeichen_lesen(wert):
 
 # ---------- Lesen ----------
 
-def ohne_band(tags):
-    """F295: Brücken und Tunnel bekommen im Straßenraum kein Fahrbahnband (strassenraum.unterirdisch) – dann auch keine Halteverbotsränder:
-    sie lagen sonst ohne Band im Leeren oder quer über dem Band darunter (ein Drittel der „daneben/ohne Band“-Fälle)."""
-    return unterirdisch(tags)
+def auf_bruecke(tags):
+    """F295: Auf Brücken zeichnet der Straßenraum kein Fahrbahnband (strassenraum.unterirdisch) – der Halteverbotsrand dort bekommt das
+    Merkmal `bruecke`=1 (er wird nicht gelöscht: das Halteverbot gilt). Ohne Band darunter gibt es nichts, woran sich der Rand messen
+    ließe: die Prüfung nimmt `bruecke`-Ränder aus („ohne Band“ und „neben der Fahrbahn“ waren zu einem Drittel Brücken)."""
+    return tags.get("bridge") not in (None, "no") and tags.get("tunnel") in (None, "no")
 
 
 def lesen(pfad, geteilt=None):
@@ -284,8 +285,7 @@ def lesen(pfad, geteilt=None):
                 if any(BEWOHNER.search(t.get(f"parking:{s}:restriction:conditional") or "") for s in ("left", "right", "both")):
                     z["bewohner"] += 1
                 return
-            if ohne_band(t):
-                z["ohne_band_bruecke_tunnel"] = z.get("ohne_band_bruecke_tunnel", 0) + 1
+            if t.get("tunnel") not in (None, "no") or t.get("covered") == "yes":
                 return
             z["wege"] += 1
             xy, bezug = lokal([o for _, o in lage])
@@ -316,6 +316,7 @@ def lesen(pfad, geteilt=None):
             if s[-1] > alt:
                 frei.append((alt, s[-1]))
             versatz = bandbreite(t) / 2 + RAND_AUSSEN_M
+            bruecke = auf_bruecke(t)
             name = t.get("name") or t.get("ref") or ""
             for seite, r in regeln.items():
                 if not r:
@@ -336,6 +337,9 @@ def lesen(pfad, geteilt=None):
                     if name:
                         m["name"] = name[:60]
                     m["osm"] = str(w.id)
+                    if bruecke:
+                        m["bruecke"] = 1
+                        z["bruecke"] = z.get("bruecke", 0) + 1
                     rand.append((m, global_(versetzen(teil, d), bezug)))
                     z["linien"] += 1
 
@@ -431,7 +435,7 @@ def schreiben(ziel, rand, punkte, zaehler, quelle):
     vektor = {"vector_layers": [
         {"id": "rand", "minzoom": ZOOM, "maxzoom": ZOOM, "fields": {
             "kind": "String", "zeit": "Number", "z": "String", "sonst": "String", "mehr": "String", "grund": "String",
-            "frei": "String", "seite": "String", "name": "String", "osm": "String"}},
+            "frei": "String", "seite": "String", "name": "String", "osm": "String", "bruecke": "Number"}},
         {"id": "zeichen", "minzoom": ZOOM, "maxzoom": ZOOM, "fields": {"z": "String", "zs": "String", "herkunft": "String"}}]}
     je_art = {k: sum(1 for m, _l in rand if m["kind"] == k) for k in RANG}
     meta = {"name": "Navoq Straßenrand", "format": "pbf", "minzoom": str(ZOOM), "maxzoom": str(ZOOM),
