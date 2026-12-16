@@ -1805,21 +1805,3 @@ class MarkierungsRegeln(unittest.TestCase):
         self.assertEqual(z["gabel_mitte_angeschlossen"], 1)
         fern = sr._an_strassenmitte(gabel, [[gl(-30, 12), gl(0, 12)]], {})    # zu weit weg: unverändert
         self.assertEqual(fern, gabel)
-
-    def test_aussenrand_der_gabel_schwenkt_nicht_ueber_die_enden_hinaus(self):
-        # Äste fast parallel (Z06-Fall): Straße 12,2 m breit, Äste je 10,35 m; vorher schwenkte der Außenrand zwischen Knoten und Astende nach innen aus
-        T = {"highway": "secondary", "lanes": "4", "cycleway:both": "lane"}
-        A = {"highway": "secondary", "lanes": "3", "oneway": "yes", "cycleway:right": "lane"}
-        r = roh(strassen=[weg(T, [(1, -100, 0), (2, 0, 0)]), weg(A, [(2, 0, 0), (4, 120, 8)]), weg(dict(A), [(5, 120, -8), (2, 0, 0)])])
-        aus, z = sr.markierungen_bauen(r, {2})
-        ringe = [[meter(p) for p in punkte] for k, punkte, _e in aus if k == "platz" and len(punkte) > 25]
-        oben = max(ringe, key=lambda q: max(y for _x, y in q))
-        kante = sorted((p for p in oben if p[1] > 3.0), key=lambda p: p[0])
-        ys = [y for _x, y in kante if _x < 40]
-        self.assertTrue(ys)
-        self.assertGreaterEqual(z.get("gabel_aussenrand_begradigt", 0), 1)           # der Fall ist wirklich einer, in dem das Profil ausschwenkte
-        ende = max(ys[0], ys[-1])
-        start = min(ys[0], ys[-1])
-        for y in ys:
-            self.assertGreaterEqual(y, start - 0.1)                # nie über das niedrigere Ende hinaus nach innen
-            self.assertLessEqual(y, ende + 0.1)                    # … und nie über das höhere hinaus nach außen

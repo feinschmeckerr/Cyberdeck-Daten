@@ -1305,7 +1305,6 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
         return nl if nl[0] * aussen[0] + nl[1] * aussen[1] > 0 else (-nl[0], -nl[1])
 
     tab = {}
-    aussen_begradigt = False
     e_ = GABEL_RUNDUNG_M
 
     def pos(x_):
@@ -1334,27 +1333,6 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
     # Innenkanten der beiden Äste (lokale Meter) und ihre Mitte: wo sie näher als GABEL_BAULICH_M beieinander liegen, bleibt die
     # Fläche durchgehend Fahrbahn und die Richtungen trennt eine Doppellinie; erst ab GABEL_BAULICH_M öffnet sich ein dunkler
     # Mittelstreifen, spitz (die Auffüllung schrumpft auf GABEL_SPITZE_M Länge). Die Auffüllung deckt die Lücke zwischen den Innenkanten.
-    # Außenrand ohne Gegenkrümmung (Luftbild: die Fahrbahn ist dort gerade): quer zur Straßenachse (Vektor `aussen`) läuft der Außenrand vom Rand
-    # der Straße am Knoten zum Rand des Asts, ohne dazwischen über die beiden Enden hinaus nach innen oder außen auszuschwenken. Die
-    # Innenkante bleibt. Weicht der Außenrand nirgends mehr als 5 cm von diesem Bereich ab, bleibt alles wie es ist.
-    for name, pfad_, s_, aussen in (("a", pa, la, aussen_a), ("b", pb, lb, aussen_b)):
-        m, w = tab[name]["m"], tab[name]["w"]
-        lat, nks = [], []
-        for k in range(n + 1):
-            wo = k * GABEL_SCHRITT_M
-            pk = bei(pfad_, s_, wo)[0]
-            nk = aussen_normale(pfad_, s_, wo, aussen) or aussen
-            nks.append(nk)
-            eo_k = m[k] + w[k] / 2
-            lat.append((pk[0] + nk[0] * eo_k) * aussen[0] + (pk[1] + nk[1] * eo_k) * aussen[1])
-        lo_, hi_ = min(lat[0], lat[-1]), max(lat[0], lat[-1])
-        if max(max(lo_ - e, e - hi_) for e in lat) > 0.05:
-            neu = _profil_glatt([min(max(e, lo_), hi_) for e in lat])
-            eo2 = [m[k] + w[k] / 2 + (neu[k] - lat[k]) / max(0.3, nks[k][0] * aussen[0] + nks[k][1] * aussen[1]) for k in range(n + 1)]
-            ei = [m[k] - w[k] / 2 for k in range(n + 1)]
-            tab[name] = {"m": [(eo2[k] + ei[k]) / 2 for k in range(n + 1)], "w": [eo2[k] - ei[k] for k in range(n + 1)]}
-            aussen_begradigt = True
-
     innen_a, innen_b = [], []
     for k in range(n + 1):
         wo = k * GABEL_SCHRITT_M
@@ -1413,7 +1391,7 @@ def gabel_analyse(strasse, ast_a, ast_b, inseln=()):
     keil = innen_a[:k_keil + 1] + innen_b[:k_keil + 1][::-1]
     return {"h0": h0, "aussen": (aussen_a, aussen_b), "a": tab["a"], "b": tab["b"], "s_nase": k_nase * GABEL_SCHRITT_M, "keil": keil, "trennung": k2 is not None,
             "s_ende": max(k_nase, k_m) * GABEL_SCHRITT_M, "mitte": pfad, "achse": mitte_k, "fuell": [ring(fuell_a), ring(fuell_b)],
-            "richtung_a": da, "richtung_b": db, "unfertig": unfertig, "aussen_begradigt": aussen_begradigt}
+            "richtung_a": da, "richtung_b": db, "unfertig": unfertig}
 
 
 def gabel_profile(roh):
@@ -1476,8 +1454,6 @@ def gabel_profile(roh):
             zaehle("insel_zwischen_den_aesten")
             continue
         zaehle("gabel_weich_ausgeglichen" if erg["unfertig"] else "gabel")
-        if erg.get("aussen_begradigt"):
-            zaehle("aussenrand_begradigt")                          # Außenrand ohne Gegenkrümmung (nur Gabeln, bei denen das Profil ausschwenkte)
         if not erg["trennung"]:
             zaehle("ohne_trennung")                                 # die Äste bleiben bis zu ihrem Ende dicht beieinander: keine dunkle Trennung
         if erg["s_ende"] > 0 and erg["achse"] and any(im_ring(q[0], q[1], r) for q in erg["achse"][1:] for r in inseln_lok):

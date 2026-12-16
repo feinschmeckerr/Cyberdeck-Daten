@@ -123,7 +123,6 @@ Gleise (hat die Grundkarte), Relationen, Übergänge in Tunneln und auf Brücken
   zählt, was die Breite hergibt (mindestens ein Streifen je Richtung); Zähler `z_m_lanes_unplausibel`. Ohne `width` keine Aussage. **Gabel-Mittellinie**
   ist wie die der Straße eine Linie (`mitte` bzw. `mitte-voll`; keine zwei Linien ±0,12 m mehr – der Stil zeichnet `mitte-voll` durchgezogen), beginnt
   am Ende der Straßen-Mittellinie (seitlicher Versatz, z. B. durch `placement`, wird über 15 m zurückgeführt; `z_m_gabel_mitte_angeschlossen`).
-  **Außenrand der Gabel** schwenkt quer zur Straßenachse nicht über den Rand der Straße am Knoten und den Rand des Asts hinaus (`z_m_gabel_aussenrand_begradigt`).
 - Prüfung je Gabelung (F275): Jede erkannte Gabelung wird am fertigen Ergebnis geprüft (keine Längslinie schneidet eine andere, keine
   Mittellinie zwischen den Ästen in Kreuzungsfläche, auf Insel, an Übergang, Furt oder Haltelinie, keine dunkle Lücke und keine Naht in der
   Fläche zwischen den Ästen, keine Stufe über 0,5 m, keine Linie über 20° schräg zur Bandachse, keine Linie dicht an der Mittellinie oder mit
