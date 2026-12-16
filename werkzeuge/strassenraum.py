@@ -1742,6 +1742,89 @@ def _band_ring(p, q, halb):
     return [(p[0] + n[0], p[1] + n[1]), (q[0] + n[0], q[1] + n[1]), (q[0] - n[0], q[1] - n[1]), (p[0] - n[0], p[1] - n[1])]
 
 
+# ---------- F288 (16.12.2026): Fahrbahnstücke an einem Wegwechsel zu einer Linie verbinden ----------
+# Wo zwei Wege gleicher Breite und Klasse an einem Knoten aneinanderstoßen, an dem sonst nichts endet (kein Abzweig, keine Kreuzung),
+# endeten ihre Bänder stumpf und bildeten bei der kleinsten Richtungsänderung eine Stufe in der Außenkante (die Ecke des einen Bands
+# ragt über den Rand des anderen). Eine durchgehende Linie rundet die Biegung selbst.
+VERBINDEN_WINKEL = 25.0
+
+
+def fahrbahnen_verbinden(aus):
+    """Verbindet Fahrbahnstücke, die sich an genau einem Punkt treffen, gleiche Breite/Klasse haben und dort höchstens
+    VERBINDEN_WINKEL abknicken, zu einer Linie. → (neue Liste, Zahl der Verbindungen)."""
+    idx = [i for i, (k, pts, _e) in enumerate(aus) if k == "fahrbahn" and len(pts) >= 2]
+    enden = {}
+    for i in idx:
+        pts = aus[i][1]
+        for j, pt in ((0, pts[0]), (1, pts[-1])):
+            enden.setdefault((round(pt[0] * 1e7), round(pt[1] * 1e7)), []).append((i, j))
+
+    def richtung(i, j, hinein):
+        """Einheitsvektor der letzten (j=1) bzw. ersten (j=0) Strecke, in Richtung auf den Endpunkt zu (hinein) oder von ihm weg."""
+        pts = aus[i][1]
+        a, b = (pts[-2], pts[-1]) if j == 1 else (pts[1], pts[0])
+        f = math.cos(math.radians(b[1]))
+        d = _unit(((b[0] - a[0]) * f, b[1] - a[1]))
+        return d if hinein else (None if d is None else (-d[0], -d[1]))
+
+    def partner(i, j):
+        pt = aus[i][1][0 if j == 0 else -1]
+        liste = enden[(round(pt[0] * 1e7), round(pt[1] * 1e7))]
+        if len(liste) != 2:
+            return None
+        k, l = liste
+        o = l if k == (i, j) else k
+        if o[0] == i or aus[o[0]][2] != aus[i][2]:
+            return None
+        d1, d2 = richtung(i, j, True), richtung(o[0], o[1], False)
+        if d1 is None or d2 is None or d1[0] * d2[0] + d1[1] * d2[1] < math.cos(math.radians(VERBINDEN_WINKEL)):
+            return None
+        return o
+
+    benutzt, ersatz, weg, n = set(), {}, set(), 0
+    for i in idx:
+        if i in benutzt:
+            continue
+        # die Kette wird ab Stück i in beide Richtungen aufgebaut
+        # vorwärts: ab Ende 1 von i
+        vor, besucht = [], {i}
+        cur = (i, 1)
+        while True:
+            o = partner(*cur)
+            if o is None or o[0] in besucht:
+                break
+            besucht.add(o[0])
+            vor.append((o[0], o[1]))                 # betreten am Ende o[1], verlassen am anderen
+            cur = (o[0], 1 - o[1])
+        rueck, cur = [], (i, 0)
+        while True:
+            o = partner(*cur)
+            if o is None or o[0] in besucht:
+                break
+            besucht.add(o[0])
+            rueck.append((o[0], o[1]))
+            cur = (o[0], 1 - o[1])
+        if not vor and not rueck:
+            continue
+        pts = []
+        for st, e in [(a, 1 - b) for a, b in rueck[::-1]] + [(i, 0)] + vor:
+            p_ = aus[st][1] if e == 0 else aus[st][1][::-1]
+            pts += p_ if not pts else p_[1:]
+        ersatz[min(besucht)] = pts
+        weg |= besucht
+        benutzt |= besucht
+        n += len(besucht) - 1
+    if not n:
+        return aus, 0
+    neu = []
+    for i, f in enumerate(aus):
+        if i in ersatz:
+            neu.append((f[0], ersatz[i], f[2]))
+        elif i not in weg:
+            neu.append(f)
+    return neu, n
+
+
 def _dicht(q, schritt):
     """Linie mit Stützpunkten höchstens alle `schritt` Meter (für Prüfungen entlang der Linie)."""
     aus = [q[0]]
@@ -2797,6 +2880,7 @@ def _markierungen_bauen(roh, geteilt, furten, pfeilform, gabel_aus, pruefen):
             for ring_ in v:                          # Fahrbahn zwischen den Innenkanten (durchgehend, bis die bauliche Trennung beginnt)
                 aus.append(("platz", ring_, None))
                 z["gabel_fuellung"] = z.get("gabel_fuellung", 0) + 1
+    aus, z["fahrbahn_verbunden"] = fahrbahnen_verbinden(aus)
     fehler = gabel_pruefen(aus, gabel_info, orte, list(kreuzungen.values()), insel_sperre) if pruefen and gabel_knoten else {}
     return aus, z, fehler
 

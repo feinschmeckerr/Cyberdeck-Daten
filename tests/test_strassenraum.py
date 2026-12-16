@@ -1586,3 +1586,23 @@ class GabelPruefung(unittest.TestCase):
         self.assertEqual((z["gabeln"], z["gabel_rueckfall"], z["gabel_rueckfall_kreuzung"], z["gabel_rueckfall_knoten"]), (0, 1, 1, "2"))
         self.assertEqual(z.get("gabel_trichter"), 1)
         self.assertLess(len([l for l in aus if l[0] == "mitte-voll"]), len([l for l in aus_gabel if l[0] == "mitte-voll"]))   # die Doppellinie der Gabel entfällt
+
+
+class FahrbahnVerbinden(unittest.TestCase):
+    """F288: Fahrbahnstücke an einem Wegwechsel werden zu einer Linie, damit die Außenkante keine Stufe bekommt."""
+
+    def stuecke(self, *linien, b=(8.0, "primary")):
+        return [("fahrbahn", [ort(x, y) for x, y in l], e if isinstance(e, tuple) else b) for l, e in
+                [(l if isinstance(l, tuple) and len(l) == 2 and isinstance(l[1], tuple) and isinstance(l[1][1], str) else (l, b)) for l in linien]]
+
+    def test_gleiche_breite_und_klasse_werden_eine_linie(self):
+        aus, n = sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], [(20, 0), (40, 2)], [(60, 5), (40, 2)]))
+        self.assertEqual(n, 2)
+        self.assertEqual(len(aus), 1)
+        self.assertEqual([tuple(round(c, 1) for c in meter(p)) for p in aus[0][1]], [(0.0, 0.0), (20.0, 0.0), (40.0, 2.0), (60.0, 5.0)])
+
+    def test_verschiedene_breite_abzweig_und_knick_bleiben_getrennt(self):
+        breit = (10.0, "primary")
+        self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], ([(20, 0), (40, 0)], breit)))[1], 0)
+        self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], [(20, 0), (40, 0)], [(20, 0), (20, 30)]))[1], 0)       # dritter Weg am Knoten
+        self.assertEqual(sr.fahrbahnen_verbinden(self.stuecke([(0, 0), (20, 0)], [(20, 0), (30, 20)]))[1], 0)                              # Knick über 25 Grad
