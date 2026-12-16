@@ -9,7 +9,8 @@ Ebenen (nur Zoom 16; MapLibre zeichnet darüber mit dieser Kachel weiter):
   uebergaenge  Linien quer über die Fahrbahn, von Bord zu Bord – je gequerter Fahrbahn ein Stück, nichts auf Gehweg,
                Mittelinsel und Gleisen (15.12.2026: vorher der ganze Weg footway=crossing von Gehweg zu Gehweg)
       kind  „zebra“ (crossing:markings=zebra/ladder, crossing=zebra oder crossing_ref=zebra), „ampel“ (crossing=traffic_signals),
-            „markiert“ (sonstige Markierung: marked, dashes, lines, surface …, auch crossing=uncontrolled ohne Angabe);
+            „markiert“ (sonstige Markierung: marked, dashes, lines, surface …; crossing=uncontrolled ohne Angabe nur über Fahrbahnen ab 8,5 m);
+            „querung“ (F281: crossing=uncontrolled ohne Markierungsangabe auf Nebenstraßen – zurückhaltend, ältere Apps zeichnen nichts);
             unmarkierte Übergänge fehlen
       syn   1, wenn die Linie aus einem Punkt (highway=crossing auf der Fahrbahn) errechnet ist: rechtwinklig zur
             Fahrbahn. Ohne syn: aus einem Weg footway=crossing – rechtwinklig, wenn er höchstens 25° davon abweicht,
@@ -48,7 +49,8 @@ INSEL_MAX_QM = 5000
 KLASSE_M = {"motorway": 10, "trunk": 10, "primary": 10, "secondary": 8.5, "tertiary": 7.5, "unclassified": 6,
             "residential": 6, "living_street": 6, "service": 3.5, "motorway_link": 7.5, "trunk_link": 7.5,
             "primary_link": 7.5, "secondary_link": 7.5, "tertiary_link": 7.5}
-RANG = {"zebra": 3, "ampel": 2, "markiert": 1}
+RANG = {"zebra": 3, "ampel": 2, "markiert": 1, "querung": 0.5}
+QUERUNG_MARKIERT_AB_M = 8.5      # F281: über eine Fahrbahn ab dieser Bandbreite (Sammel- und Hauptstraßen) gilt crossing=uncontrolled ohne Angabe als markiert
 
 
 # ---------- Art des Übergangs aus den OSM-Tags ----------
@@ -69,8 +71,14 @@ def art(tags):
     # crossing=uncontrolled: nach dem OSM-Wiki ein Übergang ohne Ampel, in Deutschland fast immer mit Markierung (in Berlin
     # tragen knapp die Hälfte dieser Punkte ausdrücklich Zebra/Streifen); ohne Angabe darum „markiert“, nie „zebra“ (A1, 15.12.2026)
     if typ == "uncontrolled" and not teile & {"no", "none"}:
-        return "markiert"
+        return "querung"
     return None
+
+
+def querung_art(a, breite):
+    """F281: crossing=uncontrolled ohne Markierungsangabe („querung“) bleibt auf Nebenstraßen unmarkiert-zurückhaltend (kind querung,
+    der Stil zeichnet nichts oder eine zarte Linie), über breite Fahrbahnen (ab QUERUNG_MARKIERT_AB_M) gilt er als „markiert“."""
+    return "markiert" if a == "querung" and breite is not None and breite >= QUERUNG_MARKIERT_AB_M else a
 
 
 def staerker(a, b):
@@ -509,9 +517,17 @@ def uebergaenge_bauen(roh, geteilt=None):
     weg_knoten, stelle = set(), {}      # stelle: Knoten → [Art, [Nachbarpunkte auf Übergangswegen]]
     for t, refs, punkte in roh["querungen"]:
         a = art(t)
+        # F281: sagt der Übergangsweg ausdrücklich „unmarkiert“ (crossing=unmarked/informal oder Markierung no), gilt ein Knotenpunkt mit
+        # crossing=uncontrolled ohne Angabe („querung“) nicht dagegen; Zebra, Ampel und ausdrückliche Markierung am Punkt bleiben
+        weg_unmarkiert = a is None and ((t.get("crossing") or "").lower() in ("unmarked", "informal") or
+                                        (t.get("crossing:markings") or "").lower() in ("no", "none"))
         for k in refs:
-            if k in punkt_art:
-                a = staerker(a, punkt_art[k])
+            if k not in punkt_art:
+                continue
+            if weg_unmarkiert and punkt_art[k] == "querung":
+                z["querung_gegen_weg"] = z.get("querung_gegen_weg", 0) + 1
+                continue
+            a = staerker(a, punkt_art[k])
         weg_knoten.update(refs)
         if not a:
             z["ohne_art"] += 1
@@ -551,6 +567,7 @@ def uebergaenge_bauen(roh, geteilt=None):
         ort = trage[k][0][2]
         my, mx = meter_je_grad(ort[1])
         lauf = _einheit(nachbarn[0], nachbarn[1], my, mx) if len(nachbarn) >= 2 else _einheit(ort, nachbarn[0], my, mx)
+        a = querung_art(a, fb[1])
         q = querung_linie(ort, fb[0], fb[1], lauf)
         if q is None:
             z["zu_schief"] += 1
@@ -581,6 +598,7 @@ def uebergaenge_bauen(roh, geteilt=None):
                for i in (-1, 0, 1) for j in (-1, 0, 1) for o in belegt.get((cx + i, cy + j), ())):
             z["doppelt"] += 1
             continue
+        a = querung_art(a, fb[1])
         q = querung_linie(ort, fb[0], fb[1], None)
         stuecke = auf_insel_kappen(q[0])
         if not stuecke:
@@ -2843,10 +2861,10 @@ def schreiben(ziel, linien, flaechen, zaehler, quelle, markierungen=(), strassen
     meta = {"name": "Navoq Straßenraum", "format": "pbf", "minzoom": str(ZOOMS[0]), "maxzoom": str(ZOOMS[-1]),
             "bounds": f"{west:.5f},{sued:.5f},{ost:.5f},{nord:.5f}", "attribution": "© OpenStreetMap-Mitwirkende (ODbL)",
             "erzeugt": time.strftime("%Y-%m-%d %H:%M"), "quelle": Path(quelle).name, "fassung": str(FASSUNG),
-            "kennung": "uebergaenge: kind zebra|ampel|markiert, syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
+            "kennung": "uebergaenge: kind zebra|ampel|markiert|querung (querung = crossing=uncontrolled ohne Markierungsangabe auf Nebenstraßen, zurückhaltend), syn 1 = quer zur Fahrbahn errechnet; inseln: kind insel; "
                        "markierungen/strassen: bau 1 = Baustelle; markierungen: schutz 1 = Schutzstreifen (rad, radstreifen); fl 1 = Strich-Pfeil, zu dem es eine Fläche (pfeil-flaeche) gibt",
             "pfeilform": pfeilform, "uebergaenge": str(len(linien)), "zebra": str(je_art["zebra"]), "ampel": str(je_art["ampel"]),
-            "markiert": str(je_art["markiert"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
+            "markiert": str(je_art["markiert"]), "querung": str(je_art["querung"]), "errechnet": str(sum(1 for _k, s, _p in linien if s)),
             "inseln": str(len(flaechen)), "kacheln": str(anzahl), "json": json.dumps(vektor), **{f"z_{k}": str(v) for k, v in zaehler.items()}}
     db.executemany("INSERT INTO metadata VALUES (?, ?)", meta.items())
     db.execute("CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)")

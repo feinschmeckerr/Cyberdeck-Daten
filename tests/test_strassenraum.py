@@ -114,18 +114,36 @@ class Art(unittest.TestCase):
         self.assertIsNone(sr.art({"crossing": "unmarked", "crossing_ref": "zebra"}))
         self.assertEqual(sr.art({"crossing": "traffic_signals", "crossing_ref": "zebra"}), "ampel")
 
-    def test_uncontrolled_ohne_angabe_ist_markiert_nie_zebra(self):
-        self.assertEqual(sr.art({"highway": "crossing", "crossing": "uncontrolled"}), "markiert")
-        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:island": "no"}), "markiert")
+    def test_uncontrolled_ohne_angabe_ist_querung_nie_zebra(self):
+        # F281: ohne Markierungsangabe zurückhaltend (kind querung), nie zebra; mit Angabe unverändert
+        self.assertEqual(sr.art({"highway": "crossing", "crossing": "uncontrolled"}), "querung")
+        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:island": "no"}), "querung")
         self.assertIsNone(sr.art({"crossing": "uncontrolled", "crossing:markings": "no"}))
+        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:markings": "surface"}), "markiert")
+        self.assertEqual(sr.art({"crossing": "uncontrolled", "crossing:markings": "zebra"}), "zebra")
+        self.assertEqual(sr.staerker("querung", "markiert"), "markiert")
+        self.assertEqual(sr.querung_art("querung", 6.0), "querung")
+        self.assertEqual(sr.querung_art("querung", 10.0), "markiert")     # über breite Fahrbahnen gilt er als markiert
+        self.assertEqual(sr.querung_art("zebra", 6.0), "zebra")
 
-    def test_uncontrolled_ohne_angabe_wird_als_uebergang_gezeichnet(self):
-        tags = {"highway": "residential"}
-        r = roh(strassen=[weg(tags, [(1, -50, 0), (2, 0, 0), (3, 50, 0)])],
-                knoten={2: (0, 0, {"highway": "crossing", "crossing": "uncontrolled"})})
-        linien, _f, z, _furten = sr.uebergaenge_bauen(r)
-        self.assertEqual([k for k, _s, _p in linien], ["markiert"])
-        self.assertEqual(z["knoten"], 1)
+    def test_uncontrolled_ohne_angabe_auf_nebenstrasse_ist_querung_auf_hauptstrasse_markiert(self):
+        for tags, erwartet in (({"highway": "residential"}, "querung"), ({"highway": "primary", "lanes": "4"}, "markiert")):
+            r = roh(strassen=[weg(tags, [(1, -50, 0), (2, 0, 0), (3, 50, 0)])],
+                    knoten={2: (0, 0, {"highway": "crossing", "crossing": "uncontrolled"})})
+            linien, _f, z, _furten = sr.uebergaenge_bauen(r)
+            self.assertEqual([k for k, _s, _p in linien], [erwartet], tags)
+            self.assertEqual(z["knoten"], 1)
+
+    def test_uebergangsweg_unmarkiert_schlaegt_uncontrolled_ohne_angabe_am_punkt(self):
+        punkt = {"highway": "crossing", "crossing": "uncontrolled"}
+        for weg_tags, erwartet in (({"highway": "footway", "footway": "crossing", "crossing": "unmarked"}, []),
+                                   ({"highway": "footway", "footway": "crossing", "crossing:markings": "no"}, []),
+                                   ({"highway": "footway", "footway": "crossing"}, ["querung"])):
+            r = roh(strassen=[weg({"highway": "residential"}, [(1, -50, 0), (2, 0, 0), (3, 50, 0)])],
+                    querungen=[(weg_tags, [4, 2, 5], [ort(0, -20), ort(0, 0), ort(0, 20)])],
+                    knoten={2: (0, 0, punkt)})
+            linien, _f, z, _furten = sr.uebergaenge_bauen(r)
+            self.assertEqual([k for k, _s, _p in linien], erwartet, weg_tags)
 
     def test_unmarkiert_faellt_weg(self):
         self.assertIsNone(sr.art({"crossing": "unmarked", "crossing:markings": "no"}))
