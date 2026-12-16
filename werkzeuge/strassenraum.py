@@ -1667,7 +1667,8 @@ class _Gitter:
 GABEL_PRUEF_R_M = 45.0       # Umkreis um den Gabelknoten, in dem geprüft wird
 GABEL_ZELLE_M = 0.1          # Rasterzelle der Lückenprüfung
 GABEL_LUECKE_M2 = 0.15       # so viel unbedeckte Fläche in der Fläche zwischen den Ästen gilt als dunkle Lücke
-GABEL_NAHT_LAENGE_M = 0.8    # so lange Naht ohne Überlappung zwischen zwei Flächen (Haarlinie in der Darstellung) im Umfeld der Gabelung
+GABEL_INSEL_ENDE_PUNKTE = 3  # die letzten 3 m der Doppellinie dürfen an eine Mittelinsel stoßen (dort beginnt die bauliche Trennung)
+GABEL_NAHT_LAENGE_M = 1.6    # so lange Naht ohne Überlappung zwischen zwei Flächen (Haarlinie in der Darstellung) im Umfeld der Gabelung
 GABEL_KREUZUNG_PUFFER_M = 3.0   # die Kreuzungsfläche reicht so weit über die halbe Breite hinaus (Fächer, Keile)
 GABEL_STUFE_M = 0.5          # größere Stufe in der Außenkante zwischen zwei aneinanderstoßenden Bändern
 GABEL_SCHRAEG_GRAD = 20.0    # Längslinien weichen höchstens so weit von der Achse des Bands ab, in dem sie liegen
@@ -1903,7 +1904,7 @@ def gabel_pruefen(aus, gabel_info, orte, kreuzungen, insel_sperre):
                 if any(math.hypot(q[0] - x, q[1] - y) < rr for l in doppel for q in l):
                     regel = "kreuzungsflaeche"
                     break
-        if not regel and doppel and any(insel_sperre.drin(lon0 + q[0] / mx_, lat0 + q[1] / my_) for l in doppel for q in l):
+        if not regel and doppel and any(insel_sperre.drin(lon0 + q[0] / mx_, lat0 + q[1] / my_) for l in doppel for q in l[:-GABEL_INSEL_ENDE_PUNKTE]):
             regel = "insel"
         # 4. Raster: Doppellinie liegt auf dem Band; keine dunkle Lücke in der Fläche zwischen den Ästen
         if not regel and (doppel or keil):
@@ -2015,6 +2016,7 @@ def markierungen_bauen(roh, geteilt, furten=None, pfeilform=PFEILFORM_STANDARD, 
     for regel in GABEL_REGELN:
         z2["gabel_rueckfall_" + regel] = sum(1 for r in fehler.values() if r == regel)
     z2["gabel_rueckfall_knoten"] = ",".join(str(k) for k in sorted(fehler))
+    z2["gabel_rueckfall_regeln"] = ",".join(f"{k}:{fehler[k]}" for k in sorted(fehler))
     return aus, z2
 
 

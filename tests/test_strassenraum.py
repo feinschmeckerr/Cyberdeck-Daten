@@ -1546,6 +1546,7 @@ class GabelPruefung(unittest.TestCase):
         aus = [self.band()]
         self.assertEqual(self.pruefen(aus, kreuzungen=[(12, 0, 5)]), {1: "kreuzungsflaeche"})
         self.assertEqual(self.pruefen(aus, inseln=[[(5, -1), (9, -1), (9, 1), (5, 1)]]), {1: "insel"})
+        self.assertEqual(self.pruefen(aus, inseln=[[(12.5, -1), (20, -1), (20, 1), (12.5, 1)]]), {})        # am Ende der Doppellinie: Mittelinsel der Gabel
 
     def test_doppellinie_neben_jedem_band_faellt_durch(self):
         self.assertEqual(self.pruefen([self.band(p1=(5, 0))]), {1: "ausserhalb"})
